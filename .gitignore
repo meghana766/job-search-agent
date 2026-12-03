@@ -1,0 +1,39 @@
+# --- Python ---
+__pycache__/
+*.pyc
+
+# --- Secrets / env (never commit) ---
+.env
+*.key
+*.pem
+
+# --- Generated data & outputs (regenerate by running the pipeline) ---
+jobs.db
+digest.html
+shortlist.csv
+jobs_latest.csv
+judged_shortlist.csv
+registry_audit.csv
+active_companies.csv
+companies_backup.csv
+
+# --- Logs ---
+*.log
+
+# --- Bulk finder ---
+find_boards_cache.json
+new_boards_review.csv
+
+# --- AI agent ---
+agent.db*
+agent_report.html
+agent_shortlist.csv
+
+# --- Local state, backups and personal outputs ---
+_removed/
+run.lock
+*.tmp
+digest_seen.json
+grow_added.csv
+companies_before_grow.csv
+agent_demo.html

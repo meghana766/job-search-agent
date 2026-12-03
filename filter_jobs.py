@@ -1,0 +1,349 @@
+"""
+Phase 2 - Title + experience filter (rules only, no LLM).
+
+Reads the India jobs collected in jobs.db and classifies each against the
+brief into: core / ai_native / adjacent, dropping rejects.
+(core = all your target roles: Product Owner, Product Manager, Program Manager,
+ technical / technology / digital / platform / AI / automation / research
+ program and product roles, AI / automation / transformation managers, and
+ business-systems / enterprise roles.)
+
+Experience: any job asking 5+ years is rejected. A Senior / Sr / Lead /
+Principal / Staff / Group title is NOT rejected for its title - its
+description is read instead, and it is rejected at 4+ years.
+Writes shortlist.csv and prints the grouped shortlist.
+
+Run:  python filter_jobs.py
+"""
+
+import sqlite3, re, sys, csv
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
+from collect import BLOCKLIST      # recruiters / test boards, never shortlisted
+
+BASE      = Path(__file__).resolve().parent
+DB        = BASE / "jobs.db"
+EXPORT    = BASE / "shortlist.csv"
+LAST_DAYS = 2
+
+# ----- location rules (from the brief) --------------------------------------
+# First choice also includes remote India and jobs that only say "Karnataka".
+LOC_P1       = {"Bengaluru", "Pune", "Mumbai", "Hyderabad"}    # first choice
+LOC_P2       = {"Gurugram", "Noida"}                           # also fine
+LOC_REJECT   = {"Chennai", "Kolkata", "Ahmedabad"}            # not wanted
+LOC_REVIEW   = {"Delhi"}                                       # not listed -> review
+
+# ----- experience rule ------------------------------------------------------
+# Years are read from the job description.
+#   any title            : 5+ years -> rejected; 4 years -> kept, marked "4y (stretch)"
+#   senior-type title    : 4+ years -> rejected (see SOFT_SENIOR below)
+#   no years in the text : kept, marked "exp unstated"
+REJECT_AT_YEARS        = 5
+SENIOR_REJECT_AT_YEARS = 4
+
+# ----- title rules ----------------------------------------------------------
+# Director / VP / Chief / Head of: rejected by title alone.
+HARD_SENIOR = re.compile(r'\b(director|vice\s*president|vp|svp|evp|chief|cxo|head\s+of|president)\b', re.I)
+# Senior-type words: NOT rejected by title. The description is read instead and
+# the job is rejected if it asks for SENIOR_REJECT_AT_YEARS or more.
+SOFT_SENIOR = re.compile(r'\b(senior|sr\.?|lead|principal|staff|group)\b', re.I)
+
+def is_senior(title):
+    return bool(SOFT_SENIOR.search(title or ""))
+
+# AI-native "unusual" roles (JumpCloud / Prodigal / Zeta type)
+AI_WORD   = re.compile(r'\b(ai|gen\s*ai|genai|llms?|agents?|agentic|automations?|forward[-\s]deployed|deployment)\b', re.I)
+AI_SHAPE  = re.compile(r'\b(ops|operations|deployment|forward[-\s]deployed|specialist|solutions|enablement|application operations)\b', re.I)
+
+CORE = re.compile(r'(product\s+manager|product\s+owner|product\s+management|product\s+lead\b|technical\s+product|associate\s+product|product\s+operations|product\s+strateg|product\s+specialist|product\s+experience|product\s+ops)', re.I)
+# Also core: plain Program Manager (no qualifier) and the business-systems /
+# enterprise roles (your list 5).
+CORE_PROGRAM = re.compile(r'program(?:me)?s?\s+(?:manag|lead\b)', re.I)
+_ENT = r'(?:enterprise\s+applications?|enterprise\s+platforms?|business\s+systems|business\s+technology|digital\s+solutions)'
+CORE_ENTERPRISE = re.compile(rf'\b{_ENT}\s+manager\b|\bmanager\b[\s,\-–—:|(]+(?:of\s+)?{_ENT}\b', re.I)
+ADJ  = re.compile(r'(product\s+analyst|product\s+analytics|business\s+analyst|technical\s+program|revenue\s+operations|revops|sales\s+operations|gtm\s+operations|strategy\s+(and|&)\s+operations|business\s+operations)', re.I)
+
+# ----- target titles (your lists) - all go to core --------------------------
+# These are checked first, so they reach core even when the title also has a
+# word that would otherwise exclude it (e.g. "Engineering Program Manager").
+# A title is a target when it is:
+#   1) any Product Owner, Technical Program Manager, or TPM
+#   2) a Program Manager with a PROGRAM_QUAL word anywhere in the title, e.g.
+#      "IT Program Manager", "Program Manager - Digital", "GenAI Program Manager"
+#   3) a Product Manager / Product Lead with a PRODUCT_QUAL word anywhere, e.g.
+#      "Platform Product Manager", "Product Lead - Technology", "AI Product Manager"
+#   4) an AI / automation / transformation manager or lead (your list 4), e.g.
+#      "Digital Transformation Manager", "Intelligent Automation Manager",
+#      "AI Adoption Manager", "Manager - Business Transformation"
+PRIORITY = re.compile(r'(product\s+owner|technical\s+program(?:me)?s?\s+manag|\btpm\b)', re.I)
+
+# AI / automation / research words: count for program AND product titles
+QUAL_AI = (r'\bai\b|\bgen\s*ai\b|generative\s+ai|artificial\s+intelligence|\bllms?\b'
+           r'|\bml\b|machine\s+learning|agentic|automat|\brpa\b|\bresearch\b')
+PROGRAM_ROLE = re.compile(r'program(?:me)?s?\s+(?:manag|lead\b)', re.I)
+PROGRAM_QUAL = re.compile(r'(' + QUAL_AI + r'|\btechnical\b|\btechnology\b|\bdigital\b|(?-i:\bIT\b)'
+                          r'|\bengineering\b|\bplatforms?\b|\btransformation\b)', re.I)
+PRODUCT_ROLE = re.compile(r'product\s+manag|product\s+lead\b', re.I)
+PRODUCT_QUAL = re.compile(r'(' + QUAL_AI + r'|\btechnical\b|\btechnology\b|\bplatforms?\b'
+                          r'|\benterprise\b|\bdigital\b|\bapis?\b)', re.I)
+
+# list 4: <qualifier> <transformation|automation|adoption> <manager|lead>, either order.
+# "IT" only counts in capitals, so the word "it" never matches.
+_CHG_Q = r'(?:ai|gen\s*ai|genai|digital|business|technology|process|intelligent|(?-i:IT))'
+_CHG_N = r'(?:transformation|automation|adoption)'
+CHANGE_ROLE = re.compile(rf'\b{_CHG_Q}\s+{_CHG_N}\s+(?:manager|lead)\b'
+                         rf'|\b(?:manager|lead)\b[\s,\-–—:|(]+(?:of\s+)?{_CHG_Q}\s+{_CHG_N}\b', re.I)
+# ...but never QA / test automation or engineering jobs
+NOT_CHANGE = re.compile(r'\b(test|testing|qa|tester|sdet|engineer|developer)\b', re.I)
+
+# ----- top combinations -----------------------------------------------------
+# technical / RPA / AI / agentic / automation  +  product or program
+# +  manager / owner / lead, in ANY order:
+#   "Technical Product Owner", "Program Manager - RPA", "Manager, AI Product",
+#   "Product Automation Manager", "Owner - Product (Agentic AI)"
+# These are core and are listed first. To add a word, extend _TOP_Q.
+_TOP_Q  = (r'(?:technical|rpa|robotic\s+process\s+automation|ai|gen\s*ai|generative\s+ai'
+           r'|artificial\s+intelligence|agentic|agents?|automations?|automated)')
+_TOP_P  = r'(?:products?|program(?:me)?s?)'
+_TOP_M  = r'(?:manager|management|owner|lead)'
+_GAP    = r'[\s,\-–—:|(/&)]+(?:of\s+|and\s+)?'
+TOP_QUAL = re.compile(rf'\b{_TOP_Q}\b', re.I)
+TOP_ROLE = re.compile(
+    # product [AI] manager
+    rf'\b{_TOP_P}{_GAP}(?:{_TOP_Q}{_GAP})*{_TOP_M}\b'
+    # manager, [AI] product - the words before "manager" may only be a level
+    # (so not "Engineering Manager, AI Product"), and nothing but a qualifier
+    # may follow "product" (so not "Manager, AI Product Marketing")
+    rf'|^\W*(?:(?:senior|sr\.?|group|principal|staff|associate|assistant|deputy)\s+)*'
+    rf'(?:manager|owner|lead){_GAP}(?:{_TOP_Q}{_GAP})*{_TOP_P}\b'
+    rf'(?=\s*$|\s*[,\-–—:|(/)]|\s+(?:{_TOP_Q}|management|operations|ops)\b)', re.I)
+
+def is_top(title):
+    t = title or ""
+    return bool(TOP_QUAL.search(t) and TOP_ROLE.search(t))
+
+# ----- software engineering jobs --------------------------------------------
+# Rejected even when the title also says "product operations" etc. A product /
+# program manager or owner whose AREA is engineering is kept ("Product Manager -
+# Platform Engineering"); real Product Operations jobs are not affected.
+SWE_START = re.compile(r'^\W*(?:(?:senior|sr\.?|junior|jr\.?|lead|principal|staff|associate)\s+)*'
+                       r'(?:software|backend|back[-\s]end|front[-\s]?end|full[-\s]?stack)\s+'
+                       r'(?:development\s+)?(?:engineer|developer)', re.I)
+SWE_WORD  = re.compile(r'\b(engineers?|developers?|sde|swe|sdet|programmers?)\b', re.I)
+PM_ROLE   = re.compile(r'\b(?:products?|program(?:me)?s?)\s+(?:manager|owner|lead)\b', re.I)
+
+def is_swe(title):
+    t = title or ""
+    return bool(SWE_START.search(t)
+                or (SWE_WORD.search(t) and not PM_ROLE.search(t) and not is_top(t)))
+
+def is_target(title):
+    t = title or ""
+    return bool(PRIORITY.search(t)
+                or (PROGRAM_ROLE.search(t) and PROGRAM_QUAL.search(t))
+                or (PRODUCT_ROLE.search(t) and PRODUCT_QUAL.search(t))
+                or (CHANGE_ROLE.search(t) and not NOT_CHANGE.search(t)))
+
+# obvious non-product functions (only used when nothing product-ish matched)
+EXCLUDE_FUNC = re.compile(r'\b(software|developer|sde|sre|devops|site\s+reliability|data\s+scientist|data\s+analyst|business\s+intelligence|bi\s+analyst|\bqa\b|tester|designer|\bux\b|\bui\b|account\s+executive|sales\b|marketing|recruit|talent|security\s+engineer|network\s+engineer|administrator|financial\s+analyst|accountant|consultant)\b', re.I)
+
+def classify_title(title):
+    """Return (group, reason). group in reject/core/ai_native/adjacent.
+
+    Senior / Lead / etc. are not judged here - main() checks their years."""
+    t = title or ""
+    ai = bool(AI_WORD.search(t) and AI_SHAPE.search(t))
+    # Director / VP / Chief is too senior for anyone.
+    if HARD_SENIOR.search(t):
+        return "reject", "too senior (title)"
+    # Software engineering is out, whatever else the title says.
+    if is_swe(t):
+        return "reject", "engineering role"
+    # Your top combinations, in any word order.
+    if is_top(t):
+        return "core", "top combination"
+    # Your target titles (see above) - all core.
+    if is_target(t):
+        if PRIORITY.search(t):
+            return "core", "TPM / Product Owner"
+        if CHANGE_ROLE.search(t):
+            return "core", "AI / automation / transformation role"
+        return "core", "program or product role with a target qualifier"
+    if CORE.search(t):
+        return "core", "core product title"
+    if CORE_PROGRAM.search(t):
+        return "core", "program manager"
+    if CORE_ENTERPRISE.search(t):
+        return "core", "business systems / enterprise role"
+    # engineering is excluded even when AI signals are present (e.g. "Forward
+    # Deployed Engineer") - she is moving away from engineering roles.
+    if re.search(r'\b(engineer|engineering|developer|sde|programmer|architect|architects)\b', t, re.I):
+        return "reject", "engineering role"
+    if ai:
+        return "ai_native", "AI/automation role - review"
+    if ADJ.search(t):
+        return "adjacent", "adjacent role"
+    if EXCLUDE_FUNC.search(t):
+        return "reject", "non-product function"
+    return "reject", "no title match"
+
+# ----- experience parsing ---------------------------------------------------
+EXP_PATTERNS = [
+    re.compile(r'(\d{1,2})\s*(?:\+|plus)?\s*(?:-|to|–|—)\s*(\d{1,2})\s*\+?\s*years?', re.I),   # 2-5 years
+    re.compile(r'(?:minimum|min\.?|at[-\s]least|>=|over)\s*(\d{1,2})\s*\+?\s*years?', re.I),
+    re.compile(r'(\d{1,2})\s*\+\s*years?', re.I),                                               # 3+ years
+    re.compile(r'(\d{1,2})\s*years?\s+(?:of\s+)?(?:relevant\s+|total\s+|professional\s+)?experience', re.I),
+]
+
+# company-history lines, e.g. "For over 10 years, we have..." - not a requirement
+HISTORY_BEFORE = re.compile(r'(for\s+over|more\s+than|over\s+the\s+(?:past|last)|founded|history|since'
+                            r'|legacy|been\s+around)[^.]{0,40}$', re.I)
+HISTORY_AFTER  = re.compile(r'^[^.]{0,40}(of\s+(?:history|innovation|serving|trust|excellence)'
+                            r'|in\s+business|old\b)', re.I)
+
+def parse_exp(text):
+    """Return the main years-of-experience requirement, or None if unstated.
+
+    Takes the HIGHEST figure asked for, because descriptions often add smaller
+    sub-requirements: "6+ years of PM, with at least 2 years in growth" -> 6.
+    A range counts as its lower end: "4 to 8 years" -> 4, "2-4 years" -> 2.
+    Company-history lines ("for over 10 years, we...") are ignored."""
+    if not text:
+        return None
+    found, ranges = [], []
+    for m in EXP_PATTERNS[0].finditer(text):                 # ranges first
+        ranges.append((m.start(), m.end()))
+        found.append((m.start(), m.end(), int(m.group(1))))
+    for pat in EXP_PATTERNS[1:]:
+        for m in pat.finditer(text):
+            if any(s <= m.start() < e for s, e in ranges):
+                continue                                     # the top end of a range
+            found.append((m.start(), m.end(), int(m.group(1))))
+    best = None
+    for s, e, n in found:
+        if not 0 < n <= 15:
+            continue
+        if HISTORY_BEFORE.search(text[max(0, s - 60):e]) or HISTORY_AFTER.search(text[e:e + 60]):
+            continue
+        best = n if best is None else max(best, n)
+    return best
+
+def decide_exp(exp_min, senior=False):
+    """Return (verdict, label). verdict in pass/reject.
+
+    senior=True for Senior / Sr / Lead / Principal / Staff / Group titles."""
+    tag = " (senior title)" if senior else ""
+    if exp_min is None:
+        return "pass", "exp unstated" + tag
+    if senior and exp_min >= SENIOR_REJECT_AT_YEARS:
+        return "reject", f"{exp_min}y{tag}"
+    if exp_min >= REJECT_AT_YEARS:
+        return "reject", f"{exp_min}y"
+    if exp_min == REJECT_AT_YEARS - 1:
+        return "pass", f"{exp_min}y (stretch)"
+    return "pass", f"{exp_min}y{tag}"
+
+# ----- location tiering -----------------------------------------------------
+def loc_tier(city, remote_india, location_raw):
+    if city in LOC_REJECT:
+        return "reject", city
+    if city in LOC_P1:
+        return "p1", city
+    if remote_india:
+        return "p1", "Remote India"       # remote counts as first choice
+    if city in LOC_P2:
+        return "p2", city
+    bits = {b.strip().lower() for b in re.split(r"[|,;]", location_raw or "")}
+    if not city and bits - {"", "india", "in", "in india"} in ({"karnataka"}, {"in-ka"}):
+        return "p1", "Karnataka"          # state only, no city given
+    if city in LOC_REVIEW:
+        return "review", city
+    # India but city unknown -> list, don't decide (your instruction)
+    return "review", (location_raw or "India")
+
+TIER_RANK = {"p1": 0, "p2": 1, "review": 2}
+GROUP_ORDER = ["core", "ai_native", "adjacent"]
+
+def main():
+    days = LAST_DAYS
+    if "--days" in sys.argv:
+        days = float(sys.argv[sys.argv.index("--days") + 1])   # e.g. --days 1 = last 24h
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    con = sqlite3.connect(DB)
+    con.row_factory = sqlite3.Row
+    rows = con.execute(
+        "SELECT * FROM jobs WHERE posted_at > ? ORDER BY posted_at DESC",
+        (cutoff.isoformat(),)).fetchall()
+    con.close()
+
+    kept = []
+    seen_roles = set()   # drop repeat postings of the same role (company+title+city)
+    counts = {"core": 0, "ai_native": 0, "adjacent": 0, "reject": 0}
+    for r in rows:
+        # one row per posting link. (Same company+title+city can be two genuinely
+        # different openings - e.g. two "Product Manager II" on different teams.)
+        role_key = r["url"]
+        if role_key in seen_roles:
+            continue
+        if (r["source_id"] or "").lower() in BLOCKLIST:
+            counts["reject"] += 1
+            continue
+        tgroup, treason = classify_title(r["title"])
+        if tgroup == "reject":
+            counts["reject"] += 1
+            continue
+        ltier, lname = loc_tier(r["city"], r["remote_india"], r["location_raw"])
+        if ltier == "reject":
+            counts["reject"] += 1
+            continue
+        exp_min = parse_exp(r["description"])
+        verdict, exp_label = decide_exp(exp_min, is_senior(r["title"]))
+        if verdict == "reject":
+            counts["reject"] += 1
+            continue
+        group = tgroup
+        seen_roles.add(role_key)
+        counts[group] += 1
+        kept.append({
+            "group": group, "company": r["company"], "title": r["title"],
+            "location": lname, "tier": ltier, "exp": exp_label,
+            "posted_at": r["posted_at"][:10], "url": r["url"],
+        })
+
+    # sort: group order, then your top combinations, then location tier, then date
+    kept.sort(key=lambda j: (GROUP_ORDER.index(j["group"]),
+                             not is_top(j["title"]),
+                             TIER_RANK.get(j["tier"], 9),
+                             j["posted_at"]), reverse=False)
+
+    with open(EXPORT, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["group", "company", "title",
+                                          "location", "exp", "posted_at", "url"])
+        w.writeheader()
+        for j in kept:
+            w.writerow({k: j[k] for k in w.fieldnames})
+
+    total_in = len(rows)
+    print(f"Scanned {total_in} India jobs from the last {days} day(s).\n")
+    for g in GROUP_ORDER:
+        group_jobs = [j for j in kept if j["group"] == g]
+        if not group_jobs:
+            continue
+        print(f"=== {g.upper()} ({len(group_jobs)}) ===")
+        for j in group_jobs:
+            print(f"  [{j['tier']:<6}] {j['company']:<14} {j['title'][:50]:<50} "
+                  f"| {j['location']:<16} | {j['exp']}")
+        print()
+    print(f"Kept {len(kept)}  |  Rejected {counts['reject']}")
+    print(f"  core={counts['core']} ai_native={counts['ai_native']} "
+          f"adjacent={counts['adjacent']}")
+    print(f"Exported -> {EXPORT.name}")
+
+if __name__ == "__main__":
+    main()
