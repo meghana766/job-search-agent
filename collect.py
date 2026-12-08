@@ -459,10 +459,176 @@ def sf_fill(cur, ident, jobs):
             j["posted_at"] = to_utc(seen) if seen else None
     cur.execute("INSERT OR IGNORE INTO sf_seen VALUES (?,?)", (mark, now))
 
+# ---------------------------------------------------------------- Workable
+# One call per company returns every open job with its description.
+# identifier = the company's name in apply.workable.com/<identifier>
+def workable(company, ident):
+    data = json.loads(get(f"https://apply.workable.com/api/v1/widget/accounts/{ident}?details=true"))
+    out = []
+    for j in data.get("jobs", []):
+        places = j.get("locations") or [{"country": j.get("country"), "city": j.get("city"),
+                                         "region": j.get("state")}]
+        text = " ".join(" ".join(filter(None, [p.get("city"), p.get("region"), p.get("country")]))
+                        for p in places)
+        is_in, city, rem = india_info(text, next((p.get("countryCode") for p in places
+                                                  if str(p.get("countryCode")).upper() == "IN"), None))
+        if not is_in:
+            continue
+        out.append(dict(
+            company=company, ats="workable", source_id=ident,
+            job_id=str(j.get("shortcode")), title=j.get("title", ""),
+            location_raw=text.strip(), city=city,
+            remote_india=int(rem or (str(j.get("telecommuting")).lower() == "true")),
+            posted_at=to_utc(j.get("published_on") or j.get("created_at")),
+            url=j.get("url") or f"https://apply.workable.com/j/{j.get('shortcode')}",
+            description=plain(j.get("description", ""))))
+    return out
+
+# ---------------------------------------------------------------- Workday
+# Public search feed of a Workday careers site. identifier = "tenant.wdN/Site",
+# e.g. "nvidia.wd5/NVIDIAExternalCareerSite". The list only says "Posted 3 Days
+# Ago", so a job's own page is opened (once, only for jobs posted in the last
+# WD_DETAIL_DAYS) to get the exact date, the full location and the description.
+WD_DETAIL_DAYS = 3
+WD_MAX_JOBS    = 300
+
+def post_json(url, body):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 headers=dict(UA, **{"Content-Type": "application/json",
+                                                     "Accept": "application/json"}))
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return r.read().decode("utf-8", "replace")
+
+def wd_age_days(text):
+    t = (text or "").lower()
+    if "today" in t:
+        return 0
+    if "yesterday" in t:
+        return 1
+    m = re.search(r"(\d+)\+?\s*days? ago", t)
+    return int(m.group(1)) if m else None
+
+def wd_detail(base, tenant, site, path):
+    """The job's own record, or None (Workday answers 429 when asked too fast)."""
+    for attempt in (1, 2):
+        try:
+            return json.loads(get(f"{base}/wday/cxs/{tenant}/{site}{path}")).get("jobPostingInfo") or {}
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                return None
+            time.sleep(4)
+        except Exception:
+            return None
+    return None
+
+def workday(company, ident):
+    hostpart, site = ident.split("/", 1)
+    tenant, wd = hostpart.split(".", 1)
+    base = f"https://{tenant}.{wd}.myworkdayjobs.com"
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    out, offset = [], 0
+    while offset < WD_MAX_JOBS:
+        data = json.loads(post_json(f"{base}/wday/cxs/{tenant}/{site}/jobs",
+                                    {"appliedFacets": {}, "limit": 20, "offset": offset,
+                                     "searchText": "India"}))
+        posts = data.get("jobPostings") or []
+        if offset == 0:
+            total = data.get("total") or 0      # Workday reports it on the first page only
+        for j in posts:
+            loc = j.get("locationsText", "") or ""
+            age = wd_age_days(j.get("postedOn"))
+            many = bool(re.fullmatch(r"\d+ locations?", loc.strip(), re.I))
+            is_in, city, rem = india_info(loc)
+            if not is_in and not many:
+                continue
+            path = j.get("externalPath", "")
+            jid = (j.get("bulletFields") or [path.rsplit("_", 1)[-1]])[0]
+            posted = today - timedelta(days=age) if age is not None else None
+            desc = ""
+            if age is not None and age <= WD_DETAIL_DAYS:
+                info = wd_detail(base, tenant, site, path)
+                time.sleep(1.0)
+                if info:
+                    where = " ".join([info.get("location") or ""] + list(info.get("additionalLocations") or []))
+                    is_in, city, rem = india_info(where, (info.get("country") or {}).get("descriptor"))
+                    loc = info.get("location") or loc
+                    posted = to_utc(info.get("startDate")) or posted
+                    desc = plain(info.get("jobDescription", ""))
+                elif many:
+                    continue                      # can't tell where it is
+            elif many:
+                continue                          # old and unclear: not needed
+            if not is_in:
+                continue
+            out.append(dict(
+                company=company, ats="workday", source_id=ident, job_id=str(jid),
+                title=j.get("title", ""), location_raw=loc, city=city,
+                remote_india=int(rem), posted_at=posted,
+                url=f"{base}/{site}{path}", description=desc))
+        offset += 20
+        if not posts or offset >= total:
+            break
+        time.sleep(0.4)
+    return out
+
+# ---------------------------------------------------------------- Oracle
+# Oracle Recruiting Cloud (Oracle HCM) careers sites. identifier =
+# "<host>/<SiteNumber>", e.g. "eeho.fa.us2.oraclecloud.com/CX_1". The list is
+# read newest first; the full text is fetched once per job posted in the last
+# ORA_DETAIL_DAYS.
+ORA_DETAIL_DAYS = 3
+ORA_PAGE, ORA_MAX_PAGES, ORA_STOP_DAYS = 25, 24, 14
+
+def oracle(company, ident):
+    host, site = ident.split("/", 1)
+    api = f"https://{host}/hcmRestApi/resources/latest"
+    now = datetime.now(timezone.utc)
+    out = []
+    for page in range(ORA_MAX_PAGES):
+        data = json.loads(get(
+            f"{api}/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations"
+            f"&finder=findReqs;siteNumber={site},limit={ORA_PAGE},offset={page * ORA_PAGE},"
+            f"sortBy=POSTING_DATES_DESC"))
+        items = data.get("items") or [{}]
+        reqs = items[0].get("requisitionList") or []
+        newest_old = True
+        for r in reqs:
+            posted = to_utc(r.get("PostedDate"))
+            if posted and (now - posted).days <= ORA_STOP_DAYS:
+                newest_old = False
+            places = [r.get("PrimaryLocation") or ""] + [s.get("Name") or "" for s in (r.get("secondaryLocations") or [])]
+            loc = r.get("PrimaryLocation") or ""
+            is_in, city, rem = india_info(" ".join(places), r.get("PrimaryLocationCountry"))
+            if not is_in:
+                continue
+            rid = str(r.get("Id"))
+            desc = plain(r.get("ShortDescriptionStr") or "")
+            if posted and (now - posted).days <= ORA_DETAIL_DAYS:
+                try:
+                    d = json.loads(get(f'{api}/recruitingCEJobRequisitionDetails?onlyData=true'
+                                       f'&finder=ById;Id="{rid}",siteNumber={site}'))["items"][0]
+                    desc = plain(" ".join(d.get(k) or "" for k in (
+                        "ExternalDescriptionStr", "ExternalResponsibilitiesStr", "ExternalQualificationsStr"))) or desc
+                    posted = to_utc(d.get("ExternalPostedStartDate")) or posted
+                except Exception:
+                    pass
+                time.sleep(0.3)
+            out.append(dict(
+                company=company, ats="oracle", source_id=ident, job_id=rid,
+                title=r.get("Title", ""), location_raw=loc, city=city, remote_india=int(rem),
+                posted_at=posted,
+                url=f"https://{host}/hcmUI/CandidateExperience/en/sites/{site}/job/{rid}",
+                description=desc))
+        if len(reqs) < ORA_PAGE or newest_old:
+            break
+        time.sleep(0.4)
+    return out
+
 ADAPTERS = {
     "greenhouse": greenhouse, "lever": lever,
     "ashby": ashby, "smartrecruiters": smartrecruiters,
     "icims": icims, "successfactors": successfactors,
+    "workable": workable, "workday": workday, "oracle": oracle,
 }
 
 # ---------------------------------------------------------------- fetching

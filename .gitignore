@@ -1,4 +1,4 @@
-# --- Python ---
+﻿# --- Python ---
 __pycache__/
 *.pyc
 
@@ -37,3 +37,6 @@ digest_seen.json
 grow_added.csv
 companies_before_grow.csv
 agent_demo.html
+
+added_200.csv
+companies_before_200.csv

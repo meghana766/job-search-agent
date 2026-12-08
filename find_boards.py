@@ -43,6 +43,7 @@ TARGETS = [
     "*.icims.com", "*.successfactors.eu", "*.successfactors.com",
     "*.sapsf.com", "*.sapsf.eu",
     "career2.successfactors.eu/*", "career2.successfactors.com/*",
+    "apply.workable.com/*", "*.myworkdayjobs.com/*", "*.oraclecloud.com/hcmUI/*",
 ]
 
 # wording that suggests a recruiter, or a board that isn't a real employer
@@ -132,10 +133,48 @@ def quick_india(ats, slug):
     data = json.loads(get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs"))
     return sum(india_info((j.get("location") or {}).get("name", ""))[0] for j in data.get("jobs", []))
 
+SLOW = {"workday", "workable", "oracle"}
+
+def light_jobs(ats, slug):
+    """A quick look at the first results of Workday and Oracle boards (their full
+    read takes minutes). Same job dicts as the real collectors, without text."""
+    jobs = []
+    if ats == "workday":
+        hostpart, site = slug.split("/", 1)
+        tenant, wd = hostpart.split(".", 1)
+        base = f"https://{tenant}.{wd}.myworkdayjobs.com"
+        for off in (0, 20):
+            data = json.loads(collect.post_json(
+                f"{base}/wday/cxs/{tenant}/{site}/jobs",
+                {"appliedFacets": {}, "limit": 20, "offset": off, "searchText": "India"}))
+            for j in data.get("jobPostings") or []:
+                loc = j.get("locationsText", "") or ""
+                if india_info(loc)[0] or re.fullmatch(r"\d+ locations?", loc.strip(), re.I):
+                    jobs.append(dict(title=j.get("title", ""), city=loc, description="",
+                                     job_id=j.get("externalPath", ""), url=f"{base}/{site}{j.get('externalPath', '')}"))
+            if len(data.get("jobPostings") or []) < 20:
+                break
+    else:                                                   # oracle
+        host, site = slug.split("/", 1)
+        data = json.loads(get(
+            f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true"
+            f"&finder=findReqs;siteNumber={site},limit=40,offset=0,keyword=India"))
+        for r in (data.get("items") or [{}])[0].get("requisitionList") or []:
+            if india_info(r.get("PrimaryLocation") or "", r.get("PrimaryLocationCountry"))[0]:
+                jobs.append(dict(title=r.get("Title", ""), city=r.get("PrimaryLocation"), description="",
+                                 job_id=str(r.get("Id")),
+                                 url=f"https://{host}/hcmUI/CandidateExperience/en/sites/{site}/job/{r.get('Id')}"))
+    return jobs
+
 def check(ats, slug):
     """Look at one board. Returns a dict; status ok / dead / error."""
+    if ats in SLOW:
+        time.sleep(0.8)                      # these sites answer 429 when asked too fast
     for attempt in (1, 2, 3):
         try:
+            if ats in ("workday", "oracle"):
+                jobs = light_jobs(ats, slug)
+                break
             if quick_india(ats, slug) == 0:
                 return dict(status="ok", india=0)
             jobs = ADAPTERS[ats](slug, slug)
@@ -150,7 +189,7 @@ def check(ats, slug):
             err = type(e).__name__
             if collect.network_error(e) and not collect.online():
                 collect.wait_for_internet()
-        time.sleep(4 * attempt)
+        time.sleep((8 if ats in SLOW else 4) * attempt)
     else:
         return dict(status="error", note=err)
     if not jobs:
@@ -195,10 +234,13 @@ def check_all(cache, seen):
         old = cache["checked"].get(key)
         if old and old["status"] != "error":
             continue
+        if ats == "workday" and "." in slug.split("/", 1)[-1]:
+            continue                         # a file name, not a careers site
         todo.append((key, ats, slug))
+    todo.sort(key=lambda t: {"workday": 0, "oracle": 1}.get(t[1], 2))   # richest first
     print(f"\nChecking {len(todo)} new boards for India jobs...")
     t0, done = time.time(), 0
-    pools = {a: ThreadPoolExecutor(4) for a in ADAPTERS}      # 4 at a time per platform
+    pools = {a: ThreadPoolExecutor(3 if a in SLOW else 4) for a in ADAPTERS}   # at a time per platform
     futs = {pools[a].submit(check, a, s): k for k, a, s in todo}
     for f in as_completed(list(futs)):
         k = futs.pop(f)

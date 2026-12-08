@@ -59,6 +59,7 @@ MAX_OUT          = 900       # tokens per reply
 MAX_JOB_CHARS    = 7_000     # longer posts: start and end are kept
 LOOK_BACK_DAYS   = 4         # unjudged jobs this recent are still candidates
 REPORT_DAYS      = 3
+HIDE_YEARS       = 6      # jobs asking this many years or more are never researched or listed
 
 GOAL = """You are a job research agent. Goal: decide whether ONE job is worth this
 candidate's time, using evidence, not guesses.
@@ -547,6 +548,8 @@ def candidates(jobs, con):
         j = dict(r)
         j["_place"] = place
         exp = parse_exp(r["description"])
+        if exp is not None and exp >= HIDE_YEARS:
+            continue
         limit = SENIOR_REJECT_AT_YEARS if is_senior(r["title"]) else REJECT_AT_YEARS
         j["_rank"] = (exp is not None and exp >= limit, GROUP_ORDER.index(group),
                       not is_top(r["title"]), TIER_RANK.get(tier, 9))
@@ -562,8 +565,9 @@ def judged_today(con):
 # ---------------------------------------------------------------- output
 def recent(con):
     rows = con.execute("""SELECT v.*, f.good FROM verdicts v LEFT JOIN feedback f ON f.uid=v.uid
-                          WHERE v.judged_at > ?""",
-                       ((now() - timedelta(days=REPORT_DAYS)).isoformat(),)).fetchall()
+                          WHERE v.judged_at > ?
+                          AND (v.min_years IS NULL OR v.min_years < ?)""",
+                       ((now() - timedelta(days=REPORT_DAYS)).isoformat(), HIDE_YEARS)).fetchall()
     return sorted(rows, key=lambda r: (SECTIONS.index(section(r)), -r["score"]))
 
 SECTIONS = ("apply", "maybe", "analyst", "mba", "skip")
@@ -616,7 +620,8 @@ document.querySelectorAll('.f').forEach(box => box.querySelectorAll('button').fo
 
 def write_report(con):
     rows = recent(con)
-    listed = shortlist_jobs()
+    too_senior = {r[0] for r in con.execute("SELECT url FROM verdicts WHERE min_years >= ?", (HIDE_YEARS,))}
+    listed = {u: j for u, j in shortlist_jobs().items() if u not in too_senior}
     why = {r["uid"]: r["why"] for r in con.execute("SELECT uid, why FROM feedback")}
     e = lambda s: html.escape(str(s or ""))
     link = lambda u: e(u) if str(u).startswith("https://") else "#"
@@ -658,7 +663,8 @@ def write_report(con):
 
     # judged jobs older than the report window are still shown if on the shortlist
     verdicts = {r["url"]: r for r in con.execute(
-        "SELECT v.*, f.good FROM verdicts v LEFT JOIN feedback f ON f.uid=v.uid")}
+        "SELECT v.*, f.good FROM verdicts v LEFT JOIN feedback f ON f.uid=v.uid "
+        "WHERE v.min_years IS NULL OR v.min_years < ?", (HIDE_YEARS,))}
     order = lambda j: (not j["new"], SECTIONS.index(section(verdicts[j["url"]]))
                        if j["url"] in verdicts else -1)
     out.append(f"<h2>Current shortlist ({len(listed)})</h2>")

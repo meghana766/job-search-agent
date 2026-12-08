@@ -19,9 +19,10 @@ HOSTS = {
     "jobs.ashbyhq.com":          "ashby",
     "jobs.smartrecruiters.com":  "smartrecruiters",
     "careers.smartrecruiters.com":"smartrecruiters",
+    "apply.workable.com":        "workable",
 }
 # path segments that are never a company slug
-NOT_SLUGS = {"embed", "jobs", "job", "o", "", "careers", "search"}
+NOT_SLUGS = {"embed", "jobs", "job", "o", "", "careers", "search", "api", "j", "static", "assets", "en", "en-us"}
 
 # Aggregators, recruiters and test boards: never added to the registry
 # (official company boards only). The list itself lives in collect.py.
@@ -47,10 +48,31 @@ def extract(url):
         if not re.fullmatch(r"[\w.\-]{2,60}", code):
             return None
         return "successfactors", f"{host}/{code}"
+    parts = [seg for seg in p.path.split("/") if seg]
+    # Workday: <tenant>.wd5.myworkdayjobs.com/[en-US/]<site>/...  -> "tenant.wd5/site"
+    m = re.fullmatch(r"([a-z0-9][a-z0-9-]*)\.(wd\d+)\.myworkdayjobs\.com", host)
+    if m:
+        if parts[:1] == ["wday"] and len(parts) > 3:      # API-style link: /wday/cxs/tenant/site/...
+            parts = parts[3:]
+        if parts and re.fullmatch(r"[a-z]{2}(?:-[A-Za-z]{2,4})?", parts[0]):
+            parts = parts[1:]                              # language prefix
+        site = unquote(parts[0]) if parts else ""
+        if (not re.fullmatch(r"[\w\-]{2,80}", site) or site.lower() in NOT_SLUGS | {"login", "wday", "userhome", "robots", "sitemap"}
+                or m.group(1) in BLOCKLIST):
+            return None
+        return "workday", f"{m.group(1)}.{m.group(2)}/{site}"
+    # Oracle Recruiting Cloud: <pod>.fa.<region>.oraclecloud.com/hcmUI/CandidateExperience/en/sites/<SITE>
+    m = re.fullmatch(r"([a-z0-9]+)\.fa\.([a-z0-9-]+)\.oraclecloud\.com", host)
+    if m:
+        if "sites" not in parts or parts.index("sites") + 1 >= len(parts):
+            return None
+        site = unquote(parts[parts.index("sites") + 1])
+        if not re.fullmatch(r"[\w.\-]{2,60}", site) or m.group(1) in BLOCKLIST:
+            return None
+        return "oracle", f"{host}/{site}"
     ats = HOSTS.get(host)
     if not ats:
         return None
-    parts = [seg for seg in p.path.split("/") if seg]
     if not parts:
         return None
     # keep original case (Ashby slugs can be case-sensitive); decode %20 etc.
@@ -81,6 +103,10 @@ def board_name(ats, slug):
         return _icims_name(slug)
     if ats == "successfactors":
         return re.sub(r"(?:PROD|PRD|P)?\d*$", "", slug.split("/", 1)[1]).title() or slug
+    if ats == "workday":
+        return slug.split(".", 1)[0].replace("-", " ").replace("_", " ").title()
+    if ats == "oracle":
+        return slug.split(".", 1)[0].title()
     return slug.replace("-", " ").replace("_", " ").title()
 
 def load_registry():

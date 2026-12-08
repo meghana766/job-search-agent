@@ -1,7 +1,7 @@
-# Job search agent
+﻿# Job search agent
 
 Finds fresh India product roles on official company job boards
-(Greenhouse, Lever, Ashby, SmartRecruiters, iCIMS, SuccessFactors) and writes a daily shortlist.
+(Greenhouse, Lever, Ashby, SmartRecruiters, iCIMS, SuccessFactors, Workable, Workday, Oracle Recruiting) and writes a daily shortlist.
 
 No job-site passwords or logins (only the optional Supabase copy below uses a
 database password). Collecting and filtering need no API key. The AI agent
@@ -127,3 +127,8 @@ They only run while you are logged in, and they don't wake the laptop.
   send their iCIMS list to their own careers site; those can't be read this way
   and are listed in `pruned.csv`. `audit.py --days` doesn't count iCIMS jobs
   (their dates come from the job pages); plain `audit.py` does.
+
+## Workday, Workable and Oracle
+
+Identifiers: Workday `tenant.wd5/SiteName`, Workable `company-name`, Oracle `host/SiteNumber`. Workday and Oracle open each recent job's own page for its date and text; both and Workable answer HTTP 429 when asked too fast, so a failed board is retried on the next run. `python check_only.py` checks boards already found (slow for Workday) and rewrites `new_boards_review.csv` without reading Common Crawl.
+
