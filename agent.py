@@ -65,7 +65,7 @@ GOAL = """You are a job research agent. Goal: decide whether ONE job is worth th
 candidate's time, using evidence, not guesses.
 
 CANDIDATE: product manager in India, about 2.5 years of product experience, moving
-toward AI product work. Wants: Product Manager / Owner, Associate PM, Program
+toward AI product work. Wants: Product Manager / Owner, Product Builder, AI-enabled PM/PO, Associate PM, Program
 Manager, technical / AI / agentic / automation / RPA product or program roles,
 product operations. Also open to AI deployment / solutions roles and, as a last
 choice, product analyst or business analyst. Has worked closely with sales, so

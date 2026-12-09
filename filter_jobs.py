@@ -61,7 +61,7 @@ def is_senior(title):
 AI_WORD   = re.compile(r'\b(ai|gen\s*ai|genai|llms?|agents?|agentic|automations?|forward[-\s]deployed|deployment)\b', re.I)
 AI_SHAPE  = re.compile(r'\b(ops|operations|deployment|forward[-\s]deployed|specialist|solutions|enablement|application operations)\b', re.I)
 
-CORE = re.compile(r'(product\s+manager|product\s+owner|product\s+management|product\s+lead\b|technical\s+product|associate\s+product|product\s+operations|product\s+strateg|product\s+specialist|product\s+experience|product\s+ops)', re.I)
+CORE = re.compile(r'(product\s+manager|product\s+owner|product\s+builder|product\s+management|product\s+lead\b|technical\s+product|associate\s+product|product\s+operations|product\s+strateg|product\s+specialist|product\s+experience|product\s+ops)', re.I)
 # Also core: plain Program Manager (no qualifier) and the business-systems /
 # enterprise roles (your list 5).
 CORE_PROGRAM = re.compile(r'program(?:me)?s?\s+(?:manag|lead\b)', re.I)
@@ -81,7 +81,7 @@ ADJ  = re.compile(r'(product\s+analyst|product\s+analytics|business\s+analyst|te
 #   4) an AI / automation / transformation manager or lead (your list 4), e.g.
 #      "Digital Transformation Manager", "Intelligent Automation Manager",
 #      "AI Adoption Manager", "Manager - Business Transformation"
-PRIORITY = re.compile(r'(product\s+owner|technical\s+program(?:me)?s?\s+manag|\btpm\b)', re.I)
+PRIORITY = re.compile(r'(product\s+owner|product\s+builder|technical\s+program(?:me)?s?\s+manag|\btpm\b)', re.I)
 
 # AI / automation / research words: count for program AND product titles
 QUAL_AI = (r'\bai\b|\bgen\s*ai\b|generative\s+ai|artificial\s+intelligence|\bllms?\b'
@@ -111,6 +111,8 @@ NOT_CHANGE = re.compile(r'\b(test|testing|qa|tester|sdet|engineer|developer)\b',
 _TOP_Q  = (r'(?:technical|rpa|robotic\s+process\s+automation|ai|gen\s*ai|generative\s+ai'
            r'|artificial\s+intelligence|agentic|agents?|automations?|automated)')
 _TOP_P  = r'(?:products?|program(?:me)?s?)'
+# "Product Builder" has no manager/owner word, so it is matched on its own in is_top
+TOP_BUILDER = re.compile(r'\bproduct\s+builders?\b', re.I)
 _TOP_M  = r'(?:manager|management|owner|lead)'
 _GAP    = r'[\s,\-–—:|(/&)]+(?:of\s+|and\s+)?'
 TOP_QUAL = re.compile(rf'\b{_TOP_Q}\b', re.I)
@@ -126,7 +128,7 @@ TOP_ROLE = re.compile(
 
 def is_top(title):
     t = title or ""
-    return bool(TOP_QUAL.search(t) and TOP_ROLE.search(t))
+    return bool(TOP_BUILDER.search(t) or (TOP_QUAL.search(t) and TOP_ROLE.search(t)))
 
 # ----- software engineering jobs --------------------------------------------
 # Rejected even when the title also says "product operations" etc. A product /
