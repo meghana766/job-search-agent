@@ -18,14 +18,24 @@ import agent, sync
 HOST, PORT = "127.0.0.1", 8765
 ADDRESS = f"{HOST}:{PORT}"
 
-def save(num, good, why):
+def known_job(con, uid):
+    """True if uid is a job the agent judged or one collected in jobs.db."""
+    if con.execute("SELECT 1 FROM verdicts WHERE uid=?", (uid,)).fetchone():
+        return True
+    import sqlite3
+    jdb = sqlite3.connect(f"file:{agent.JOBS_DB.as_posix()}?mode=ro", uri=True)
+    try:
+        return jdb.execute("SELECT 1 FROM jobs WHERE uid=?", (uid,)).fetchone() is not None
+    finally:
+        jdb.close()
+
+def save(uid, good, why):
     """Save one mark. Returns the message shown next to the buttons."""
     con = agent.open_db()
     try:
-        r = con.execute("SELECT uid FROM verdicts WHERE id=?", (num,)).fetchone()
-        if not r:
-            raise ValueError(f"no job #{num}")
-        row = (r["uid"], int(good), why, agent.now().isoformat())
+        if not uid or not known_job(con, uid):
+            raise ValueError("unknown job")
+        row = (uid, int(good), why, agent.now().isoformat())
         try:
             import psycopg
             with psycopg.connect(sync.db_url(), connect_timeout=10) as remote:
@@ -70,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, "refused")
         try:
             body = json.loads(self.rfile.read(min(int(self.headers["Content-Length"]), 5000)))
-            self.reply(200, save(int(body["id"]), bool(body["good"]), str(body.get("why", ""))[:200]))
+            self.reply(200, save(str(body["uid"])[:300], bool(body["good"]), str(body.get("why", ""))[:200]))
         except Exception as e:
             self.reply(400, f"not saved ({type(e).__name__})")
 

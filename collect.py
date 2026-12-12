@@ -127,9 +127,20 @@ def plain(text, limit=20000):
     t = re.sub(r"\s+", " ", t).strip()
     return t[:limit]
 
+_REGION = r"(?:global(?:ly)?|apac|asia(?:[\s-]pacific)?|international|anywhere|worldwide|world[\s-]?wide)"
+OPEN_REMOTE = re.compile(
+    r"\bworld[\s-]?wide\b|\banywhere\s+in\s+the\s+world\b|\bwork\s+from\s+anywhere\b|\bglobal\s+remote\b"
+    r"|\bremote\b[^a-z0-9]{0,6}(?:[\w&]+[\s,/]+){0,3}?" + _REGION + r"\b"
+    r"|\b" + _REGION + r"\b[^a-z0-9]{0,6}(?:[\w&]+[\s,/]+){0,3}?remote\b"
+    r"|\bremote\b.{0,12}\banywhere\b", re.I)
+# "Remote - APAC (excluding India)", "Worldwide excluding ..." and the like
+CLOSED_REMOTE = re.compile(r"\b(?:excluding|except|not\s+open|outside\s+of)\b|\bus\s+only\b|\busa\s+only\b", re.I)
+
 def india_info(location_str, country=None):
     """Return (is_india, normalized_city, is_remote_india)."""
     loc = (location_str or "").lower()
+    if re.search(r"\b(?:excluding|except|not\s+open\s+to|outside)\b[^;|]{0,30}\bindia\b", loc):
+        return False, None, False
     is_india = False
     city = None
     if country and str(country).lower() in ("in", "india"):
@@ -142,6 +153,11 @@ def india_info(location_str, country=None):
             is_india = True
             break
     remote_india = is_india and ("remote" in loc)
+    # Remote jobs open to the world or the region count as remote India: "Worldwide",
+    # "Anywhere in the world", "Remote - Global / APAC / Asia / International".
+    # A place alone ("Singapore, APAC") or a country-only remote ("Remote - US") does not.
+    if not is_india and OPEN_REMOTE.search(loc) and not CLOSED_REMOTE.search(loc):
+        return True, None, True
     return is_india, city, remote_india
 
 # ---------------------------------------------------------------- adapters
@@ -624,11 +640,340 @@ def oracle(company, ident):
         time.sleep(0.4)
     return out
 
+# ---------------------------------------------------------------- Rippling
+# ats.rippling.com/<identifier>/jobs. The list feed has titles and locations
+# but no dates, so each India job's own page is opened (its __NEXT_DATA__ holds
+# createdOn and the description). A posting listed for several locations is
+# repeated in the feed, so ids are de-duplicated.
+RIP_MAX_DETAIL = 60
+
+def _rip_find(node, key):
+    """First value for `key` anywhere inside parsed JSON."""
+    if isinstance(node, dict):
+        if key in node and not isinstance(node[key], (dict, list)):
+            return node[key]
+        for v in node.values():
+            r = _rip_find(v, key)
+            if r is not None:
+                return r
+    elif isinstance(node, list):
+        for v in node:
+            r = _rip_find(v, key)
+            if r is not None:
+                return r
+    return None
+
+def rippling(company, ident):
+    jobs, page = {}, 0
+    while page < 40:
+        data = json.loads(get(f"https://ats.rippling.com/api/v2/board/{ident}/jobs?page={page}&pageSize=100"))
+        for j in data.get("items", []):
+            locs = j.get("locations") or []
+            text = "; ".join(l.get("name", "") for l in locs)
+            is_in, city, rem = india_info(text, next((l.get("countryCode") for l in locs
+                                                      if str(l.get("countryCode")).upper() == "IN"), None))
+            if not is_in:
+                continue
+            e = jobs.setdefault(j["id"], dict(j, _text=text, _city=city,
+                                              _rem=rem or any(l.get("workplaceType") == "REMOTE" for l in locs)))
+        page += 1
+        if page >= int(data.get("totalPages") or 0):
+            break
+        time.sleep(0.3)
+    out = []
+    # open a job's page only if its title could pass the title filter
+    from filter_jobs import classify_title
+    keep = [(jid, j) for jid, j in jobs.items() if classify_title(j.get("name", ""))[0] != "reject"]
+    for jid, j in keep[:RIP_MAX_DETAIL]:
+        url = j.get("url") or f"https://ats.rippling.com/{ident}/jobs/{jid}"
+        posted, desc = None, ""
+        try:
+            page_html = get(url)
+            m = re.search(r'"createdOn":"(\d{4}-[^"]+)"', page_html)
+            posted = to_utc(m.group(1)) if m else None
+            m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page_html, re.S)
+            nd = json.loads(m.group(1)) if m else {}
+            d = _rip_find(nd, "role")
+            desc = plain(d if isinstance(d, str) else "")
+        except Exception:
+            pass
+        out.append(dict(company=company, ats="rippling", source_id=ident, job_id=str(jid),
+                        title=j.get("name", ""), location_raw=j["_text"], city=j["_city"],
+                        remote_india=int(bool(j["_rem"])), posted_at=posted, url=url, description=desc))
+        time.sleep(0.3)
+    return out
+
+# ---------------------------------------------------------------- Eightfold
+# Career sites built on Eightfold's "PCSX" portal (HSBC, ...). identifier =
+# "<portal host>/<domain>", e.g. "portal.careers.hsbc.com/hsbc.com". The list
+# feed has titles, locations and a creation time; a job's full text and posted
+# time come from its detail call, made only for titles that could pass the filter.
+EF_PAGE, EF_MAX_PAGES, EF_MAX_DETAIL = 10, 60, 80    # the feed returns 10 per page whatever "num" says
+
+def eightfold(company, ident):
+    from filter_jobs import classify_title
+    host, domain = ident.split("/", 1)
+    base = f"https://{host}/api"
+    jobs, start = {}, 0
+    for _ in range(EF_MAX_PAGES):
+        data = json.loads(get(f"{base}/apply/v2/jobs?domain={domain}&location=India&start={start}"
+                              f"&num={EF_PAGE}&sort_by=timestamp"))
+        pos = data.get("positions") or []
+        for p in pos:
+            jobs[str(p.get("id"))] = p
+        start += len(pos)
+        if not pos or start >= int(data.get("count") or 0):
+            break
+        time.sleep(0.3)
+    out = []
+    keep = []
+    for jid, p in jobs.items():
+        text = "; ".join(p.get("locations") or [p.get("location", "")]) if isinstance(p.get("locations"), list) \
+            else str(p.get("location", ""))
+        is_in, city, rem = india_info(text + " " + str(p.get("location", "")))
+        if is_in and classify_title(p.get("name", ""))[0] != "reject":
+            keep.append((jid, p, text, city, rem))
+    for jid, p, text, city, rem in keep[:EF_MAX_DETAIL]:
+        secs = lambda v: to_utc(int(v) * 1000) if str(v).isdigit() else None   # feed gives epoch seconds
+        posted, desc = secs(p.get("t_create")), ""
+        try:
+            d = (json.loads(get(f"{base}/pcsx/position_details?position_id={jid}&domain={domain}")).get("data") or {})
+            desc = plain(d.get("jobDescription", ""))
+            posted = secs(d.get("postedTs")) or secs(d.get("creationTs")) or posted
+        except Exception:
+            pass
+        out.append(dict(company=company, ats="eightfold", source_id=ident, job_id=jid,
+                        title=p.get("name", ""), location_raw=str(p.get("location", "")), city=city,
+                        remote_india=int(bool(rem) or p.get("work_location_option") == "remote"),
+                        posted_at=posted,
+                        url=p.get("canonicalPositionUrl") or f"https://{host}/careers/job/{jid}",
+                        description=desc))
+        time.sleep(0.3)
+    return out
+
+# ---------------------------------------------------------------- Google Careers
+# google.com/about/careers has no JSON API, but its results page carries the job
+# list as data inside the page (title, locations, full text, a timestamp), and
+# the site can be searched by keyword and sorted by date. A few role keywords
+# are searched (India only); each result page holds ~20 jobs. identifier is
+# only a label ("google").
+GOOGLE_QUERIES = ["Product Manager", "Product Operations", "Program Manager", "Technical Program Manager",
+                  "Product Owner", "Business Operations", "Strategy and Operations", "AI Product"]
+GOOGLE_PAGES   = 3
+
+def googlecareers(company, ident):
+    from filter_jobs import classify_title
+    seen, out = set(), []
+    for q in GOOGLE_QUERIES:
+        for page in range(1, GOOGLE_PAGES + 1):
+            url = ("https://www.google.com/about/careers/applications/jobs/results/?location=India"
+                   f"&q={quote(chr(34) + q + chr(34))}&sort_by=date&page={page}")
+            m = re.search(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel", get(url), re.S)
+            try:
+                rows = json.loads(m.group(1))[0] if m else []
+            except Exception:
+                rows = []
+            if not rows:
+                break
+            for r in rows:
+                jid, title = str(r[0]), r[1] or ""
+                if jid in seen or classify_title(title)[0] == "reject":
+                    continue
+                seen.add(jid)
+                locs = r[9] if len(r) > 9 and r[9] else []
+                text = "; ".join(l[0] for l in locs if l and l[0])
+                if not any(len(l) > 5 and l[5] == "IN" for l in locs):
+                    continue
+                is_in, city, rem = india_info(text, "IN")
+                parts = [(r[i][1] if len(r) > i and r[i] and len(r[i]) > 1 and r[i][1] else "") for i in (3, 4, 10, 19)]
+                ts = r[12][0] if len(r) > 12 and r[12] else None
+                out.append(dict(company=company, ats="googlecareers", source_id=ident, job_id=jid,
+                                title=title, location_raw=text, city=city, remote_india=int(rem),
+                                posted_at=to_utc(int(ts) * 1000) if ts else None,
+                                url=f"https://www.google.com/about/careers/applications/jobs/results/{jid}",
+                                description=plain(" ".join(parts))))
+            time.sleep(0.6)
+    return out
+
+# ---------------------------------------------------------------- RMK feed
+# SuccessFactors "Recruiting Marketing" career sites (Standard Chartered, ...)
+# publish every open job, worldwide, in one feed at <host>/sitemap1.xml: title
+# "Role (City, CC)", full text, link, id and an expiry date. The expiry always
+# rolls 30 days ahead, so it says nothing about age; there is no posted date and
+# sf_fill() gives a job the day it was first seen instead (as for SuccessFactors).
+# identifier = the career-site host, e.g. "jobs.standardchartered.com".
+
+def rmkfeed(company, ident):
+    xml = get(f"https://{ident}/sitemap1.xml")
+    out = []
+    for it in re.findall(r"<item>.*?</item>", xml, re.S):
+        def tag(t):
+            m = re.search(rf"<{t}[^>]*>(.*?)</{t}>", it, re.S)
+            return html.unescape(m.group(1).strip()) if m else ""
+        title, loc = tag("title"), tag("g:location")
+        if not re.search(r"(?:^|,\s*)IN$|\bIndia\b", loc):
+            continue
+        desc = tag("description")
+        desc = re.sub(r"^<!\[CDATA\[|\]\]>$", "", desc)
+        is_in, city, rem = india_info(loc, "IN")
+        out.append(dict(company=company, ats="rmkfeed", source_id=ident, job_id=tag("g:id") or tag("guid"),
+                        title=re.sub(r"\s*\([^()]*,\s*IN\)\s*$", "", title).strip(),
+                        location_raw=loc, city=city, remote_india=int(rem), posted_at=None,   # filled by sf_fill
+                        url=tag("link"), description=plain(html.unescape(desc))))
+    return out
+
+# ---------------------------------------------------------------- Atlassian
+# Atlassian's own careers page loads every job (worldwide) from one public JSON list.
+# It has only an "updated" stamp, not a posting date, so sf_fill() dates by first sight.
+# identifier = anything (e.g. "atlassian").
+
+def atlassian(company, ident):
+    out = []
+    for j in json.loads(get("https://www.atlassian.com/endpoint/careers/listings")):
+        locs = j.get("locations") or []
+        text = "; ".join(locs)
+        if "india" not in text.lower():
+            continue
+        is_in, city, rem = india_info(text, "IN")
+        if not is_in:
+            continue
+        url = j.get("applyUrl") or (j.get("portalJobPost") or {}).get("portalUrl", "")
+        out.append(dict(company=company, ats="atlassian", source_id=ident, job_id=str(j["id"]),
+                        title=j.get("title", ""), location_raw=text, city=city, remote_india=int(rem),
+                        posted_at=None, url=url,
+                        description=plain(" ".join(str(j.get(k) or "") for k in ("overview", "responsibilities", "qualifications")))))
+    return out
+
+# ---------------------------------------------------------------- Goldman Sachs
+# higher.gs.com (the India careers page) searches through a public GraphQL service.
+# No posting date -> sf_fill(). identifier = anything (e.g. "goldmansachs").
+
+GS_API = "https://api-higher.gs.com/gateway/api/v1/graphql"
+GS_QUERY = ("query GetRoles($searchQueryInput: RoleSearchQueryInput!) { roleSearch(searchQueryInput: $searchQueryInput) "
+            "{ totalCount items { roleId jobTitle corporateTitle jobFunction division locations { city country } "
+            "externalSource { sourceId } descriptionHtml } } }")
+
+def goldman(company, ident):
+    out, page = [], 0
+    while page < 20:
+        body = {"operationName": "GetRoles", "query": GS_QUERY, "variables": {"searchQueryInput": {
+            "page": {"pageSize": 100, "pageNumber": page}, "sort": {"sortStrategy": "POSTED_DATE", "sortOrder": "DESC"},
+            "filters": [], "experiences": ["EARLY_CAREER", "PROFESSIONAL"], "searchTerm": ""}}}
+        data = json.loads(post_json(GS_API, body))
+        res = (data.get("data") or {}).get("roleSearch")
+        if not res:
+            raise RuntimeError("Goldman search gave no data")
+        for j in res.get("items") or []:
+            locs = [l for l in (j.get("locations") or []) if (l.get("country") or "").lower() == "india"]
+            if not locs:
+                continue
+            text = "; ".join(f'{l.get("city") or ""}, India' for l in locs)
+            is_in, city, rem = india_info(text, "IN")
+            sid = (j.get("externalSource") or {}).get("sourceId") or j["roleId"]
+            out.append(dict(company=company, ats="goldman", source_id=ident, job_id=str(j["roleId"]),
+                            title=j.get("jobTitle", ""), location_raw=text, city=city, remote_india=int(rem),
+                            posted_at=None, url=f"https://higher.gs.com/roles/{sid}",
+                            description=plain(j.get("descriptionHtml") or "")))
+        page += 1
+        if page * 100 >= int(res.get("totalCount") or 0) or not res.get("items"):
+            break
+        time.sleep(0.5)
+    return out
+
+# ---------------------------------------------------------------- SAP
+# jobs.sap.com lists every job in a sitemap (url + last-changed) but not where it is.
+# Only jobs whose title could pass the title filter are opened, to read the place and
+# posting date from the page's JSON-LD. identifier = "jobs.sap.com".
+
+SAP_MAX_DETAIL = 150
+
+def sap(company, ident):
+    from filter_jobs import classify_title
+    xml = get(f"https://{ident}/en/jobs/sitemap.xml")
+    cands = []
+    for u in re.findall(r"<loc>(https://[^<]+/jobs/(\d+)/([^/<]+)/?)</loc>", xml):
+        title = u[2].replace("-", " ")
+        if classify_title(title)[0] != "reject":
+            cands.append(u)
+    out = []
+    for url, jid, slug in cands[:SAP_MAX_DETAIL]:
+        try:
+            page = get(url)
+            ld = re.search(r'<script type="application/ld\+json">(.*?)</script>', page, re.S)
+            d = json.loads(ld.group(1)) if ld else {}
+            if isinstance(d, list):
+                d = d[0] if d else {}
+            locs = d.get("jobLocation") or []
+            if isinstance(locs, dict):
+                locs = [locs]
+            text = "; ".join(f'{(l.get("address") or {}).get("addressLocality", "")}, {(l.get("address") or {}).get("addressCountry", "")}' for l in locs)
+            is_in, city, rem = india_info(text, next(((l.get("address") or {}).get("addressCountry") for l in locs
+                                                    if str((l.get("address") or {}).get("addressCountry")).upper() in ("IN", "IND", "INDIA")), None))
+            if not is_in:
+                continue
+            out.append(dict(company=company, ats="sap", source_id=ident, job_id=jid,
+                            title=html.unescape(d.get("title") or slug.replace("-", " ")), location_raw=text, city=city,
+                            remote_india=int(rem), posted_at=to_utc(d.get("datePosted")), url=url,
+                            description=plain(html.unescape(d.get("description") or ""))))
+        except Exception:
+            pass
+        time.sleep(0.3)
+    return out
+
+# ---------------------------------------------------------------- Radancy / TalentBrew
+# Career sites such as jobs.intuit.com. The result list is JSON holding HTML; each job's
+# web address starts with its city. Only Indian cities are kept. No posting date -> sf_fill().
+# identifier = site host, e.g. "jobs.intuit.com".
+
+RADANCY_PAGE = 30
+RADANCY_MAX_DETAIL = 60
+
+def radancy(company, ident):
+    from filter_jobs import classify_title
+    found, page = [], 1
+    while page <= 30:
+        url = (f"https://{ident}/search-jobs/results?ActiveFacetID=0&CurrentPage={page}&RecordsPerPage={RADANCY_PAGE}"
+               "&Distance=50&RadiusUnitType=0&Keywords=&Location=India&ShowRadius=False&IsPagination=False&FacetType=0"
+               "&SearchResultsModuleName=Search+Results&SearchFiltersModuleName=Search+Filters&SortCriteria=0&SortDirection=0&SearchType=5")
+        req = urllib.request.Request(url, headers=dict(UA, **{"X-Requested-With": "XMLHttpRequest"}))
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            res = json.loads(r.read().decode("utf-8", "replace")).get("results", "")
+        items = re.findall(r'<a href="(/job/([^/"]+)/[^"]*)"[^>]*>\s*<h2>(.*?)</h2>\s*<span class="job-location">(.*?)</span>', res, re.S)
+        for href, cslug, title, loc in items:
+            city = INDIA_CITIES.get(cslug.replace("-", " "))
+            if city:
+                found.append((href, html.unescape(title.strip()), city, html.unescape(loc.strip())))
+        m = re.search(r'data-total-pages="(\d+)"', res)
+        if not items or page >= int(m.group(1) if m else 1):
+            break
+        page += 1
+        time.sleep(0.4)
+    out = []
+    for n, (href, title, city, loc) in enumerate(found):
+        desc = ""
+        if n < RADANCY_MAX_DETAIL and classify_title(title)[0] != "reject":
+            try:
+                pg = get(f"https://{ident}{href}")
+                m = re.search(r'<div class="ats-description[^>]*>(.*?)</div>\s*<', pg, re.S) or re.search(r'<article.*?</article>', pg, re.S)
+                desc = plain(m.group(1) if m and m.groups() else (m.group(0) if m else ""))
+            except Exception:
+                pass
+            time.sleep(0.3)
+        out.append(dict(company=company, ats="radancy", source_id=ident, job_id=href.rsplit("/", 1)[-1],
+                        title=title, location_raw=f"{city}, India", city=city, remote_india=0,
+                        posted_at=None, url=f"https://{ident}{href}", description=desc))
+    return out
+
 ADAPTERS = {
+    "atlassian": atlassian, "goldman": goldman, "sap": sap, "radancy": radancy,
+    "rmkfeed": rmkfeed,
+    "googlecareers": googlecareers,
+    "eightfold": eightfold,
     "greenhouse": greenhouse, "lever": lever,
     "ashby": ashby, "smartrecruiters": smartrecruiters,
     "icims": icims, "successfactors": successfactors,
     "workable": workable, "workday": workday, "oracle": oracle,
+    "rippling": rippling,
 }
 
 # ---------------------------------------------------------------- fetching
@@ -733,7 +1078,7 @@ def main():
 
         # iCIMS lists carry no date: get it (and the description) per job, cached
         opened = icims_fill(cur, jobs) if ats == "icims" else 0
-        if ats == "successfactors":
+        if ats in ("successfactors", "rmkfeed", "atlassian", "goldman", "radancy"):
             sf_fill(cur, ident, jobs)
 
         recent = [j for j in jobs if j["posted_at"] and j["posted_at"] > cutoff]

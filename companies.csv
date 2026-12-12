@@ -405,7 +405,6 @@ Atcc,icims,careers-atcc
 Dminc,icims,careers-dminc
 Cotiviti,icims,careers-cotiviti
 Thinktogether,icims,careers-thinktogether
-Atlassian,icims,globalcareers-atlassian
 Lmi,icims,careers-lmi
 Payoneer,greenhouse,payoneer
 Atlys,ashby,atlys
@@ -696,3 +695,56 @@ Protolabs,lever,protolabs
 Fuel Cycle,ashby,fuel-cycle
 Billtrust,greenhouse,billtrust
 Generac,workday,generac.wd5/External
+Adyen,greenhouse,adyen
+Ramp,ashby,ramp
+Gusto,greenhouse,gusto
+Oyster,ashby,oyster
+Rippling,rippling,rippling
+HSBC,eightfold,portal.careers.hsbc.com/hsbc.com
+Google,googlecareers,google
+Standard Chartered,rmkfeed,jobs.standardchartered.com
+Citi,workday,citi.wd5/2
+JPMorgan Chase,oracle,jpmc.fa.oraclecloud.com/CX_1001
+Swiss Re,rmkfeed,careers.swissre.com
+BlackRock,workday,blackrock.wd1/BlackRock_Professional
+Deutsche Bank,workday,db.wd3/DBWebsite
+Wells Fargo,workday,wf.wd1/WellsFargoJobs
+S&P Global,workday,spgi.wd5/SPGI_Careers
+State Street,workday,statestreet.wd1/Global
+Northern Trust,workday,ntrs.wd1/northerntrust
+Invesco,workday,invesco.wd1/IVZ
+Mastercard,workday,mastercard.wd1/CorporateCareers
+Fiserv,workday,fiserv.wd5/EXT
+Broadridge,workday,broadridge.wd5/Careers
+LSEG,workday,lseg.wd3/Careers
+Capital One,workday,capitalone.wd12/Capital_One
+PayPal,workday,paypal.wd1/jobs
+Nasdaq,workday,nasdaq.wd1/Global_External_Site
+Adobe,workday,adobe.wd5/external_experienced
+Salesforce,workday,salesforce.wd12/External_Career_Site
+Genesys,workday,genesys.wd1/Genesys
+Autodesk,workday,autodesk.wd1/Ext
+Workday,workday,workday.wd5/Workday
+Morgan Stanley,workday,ms.wd5/External
+Morningstar,workday,morningstar.wd5/morningstar
+TE Connectivity,successfactors,career8.successfactors.com/TEConnect
+Barclays,workday,barclays.wd3/External_Career_Site_Barclays
+Oracle,oracle,eeho.fa.us2.oraclecloud.com/jobsearch
+Infoblox,oracle,efpv.fa.us6.oraclecloud.com/CX_1
+Deel,ashby,deel
+Atlassian,atlassian,atlassian
+Goldman Sachs,goldman,goldmansachs
+Intuit,radancy,jobs.intuit.com
+SAP,sap,jobs.sap.com
+Binance,greenhouse,binance
+Customer.io,greenhouse,customerio
+Findem,lever,findem
+Formidable,greenhouse,nearform
+Human Made,workable,humanmade
+MariaDB,greenhouse,mariadbplc
+OpenRouter,ashby,openrouter
+Percona,ashby,percona
+Sonatype,lever,sonatype
+Tenable,greenhouse,tenableinc
+Zapier,ashby,zapier
+AwesomeMotive,workable,awesomemotive

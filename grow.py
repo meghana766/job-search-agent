@@ -31,13 +31,36 @@ def main():
         print("no internet - skipped")
         return
     sys.argv = [sys.argv[0]]
+    import vet_companies
+    try:
+        vet_companies.resolve_wanted()          # names in wanted_companies.txt
+    except Exception as e:
+        print(f"wanted list: {type(e).__name__}: {e}")
     find_boards.main()
 
     _, seen = load_registry()
     with open(find_boards.REVIEW, newline="", encoding="utf-8-sig") as f:
-        best = [r for r in csv.DictReader(f)
-                if r["decision"] == "add" and not RISKY.search(r["company_name"] + " " + r["identifier"])
-                and (r["ats"].lower(), r["identifier"].lower()) not in seen][:MAX_ADD]
+        cands = [r for r in csv.DictReader(f)
+                 if r["decision"] in ("add", "review") and not r["reason"].startswith("same name")
+                 and not RISKY.search(r["company_name"] + " " + r["identifier"])
+                 and (r["ats"].lower(), r["identifier"].lower()) not in seen]
+    # The AI reads each company (cached, ~110 tokens each) and says whether it fits the
+    # brief. "no" is dropped; a rules "review" board needs a "yes"; with no AI answer
+    # (no key, token allowance short) the rules decide alone, as before.
+    try:
+        verdict = vet_companies.vet(cands)
+    except Exception as e:
+        print(f"AI vetting skipped: {type(e).__name__}: {e}")
+        verdict = {}
+    best = []
+    for r in cands:
+        v = verdict.get((r["ats"].lower(), r["identifier"].lower()))
+        if v == "no" or (r["decision"] == "review" and v != "yes"):
+            continue
+        r["decision"] = "add"
+        best.append((0 if v == "yes" else 1, r))
+    best = [r for _, r in sorted(best, key=lambda x: x[0])][:MAX_ADD]   # stable: finder order kept inside each group
+    print(f"AI-checked: {sum(1 for v in verdict.values())} | to add: {len(best)}")
     if not best:
         print("nothing new to add")
         return

@@ -1,0 +1,31 @@
+# Companies you want covered, one per line. Every 2 days (the Grow task) the agent tries to
+# find each one's official job board and adds it to companies.csv; found lines move to
+# wanted_found.csv. Lines starting with # are ignored.
+#
+# Optional hint when the board is known (Workday / Oracle / etc.):
+#     Name | workday:tenant.wd5/SiteName
+#     Name | oracle:host.oraclecloud.com/SITE
+#     Name | rmkfeed:jobs.example.com
+#
+# Banks and financial services
+UBS
+Moody's
+MSCI
+# Enterprise and product technology
+Microsoft
+Cisco
+ServiceNow
+Revolut
+Klarna
+Papaya Global
+Multiplier
+# Small-team GCCs from the earlier list
+N-able
+Rapid7
+Costco
+SplashBI
+Itineris
+GI Outsourcing
+Suffolk
+Infinite Electronics
+Southwest Airlines

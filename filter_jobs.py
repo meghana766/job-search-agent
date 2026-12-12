@@ -34,9 +34,9 @@ LAST_DAYS = 2
 
 # ----- location rules (from the brief) --------------------------------------
 # First choice also includes remote India and jobs that only say "Karnataka".
-LOC_P1       = {"Bengaluru", "Pune", "Mumbai", "Hyderabad"}    # first choice
+LOC_P1       = {"Bengaluru", "Pune", "Mumbai", "Hyderabad", "Chennai"}   # first choice (+ remote India)
 LOC_P2       = {"Gurugram", "Noida"}                           # also fine
-LOC_REJECT   = {"Chennai", "Kolkata", "Ahmedabad"}            # not wanted
+LOC_REJECT   = {"Kolkata", "Ahmedabad"}                        # not wanted
 LOC_REVIEW   = {"Delhi"}                                       # not listed -> review
 
 # ----- experience rule ------------------------------------------------------
@@ -112,7 +112,11 @@ _TOP_Q  = (r'(?:technical|rpa|robotic\s+process\s+automation|ai|gen\s*ai|generat
            r'|artificial\s+intelligence|agentic|agents?|automations?|automated)')
 _TOP_P  = r'(?:products?|program(?:me)?s?)'
 # "Product Builder" has no manager/owner word, so it is matched on its own in is_top
-TOP_BUILDER = re.compile(r'\bproduct\s+builders?\b', re.I)
+# ...and also with words in between or reversed: "Product AI Builder", "Product & Growth
+# Builder", "AI Product Builder", "Builder, Product (AI)", "Builder - Product Strategy".
+_PB_GAP = r'(?:[\s,/&()|:–—-]+[\w.+]+){0,3}?[\s,/&()|:–—-]+'
+TOP_BUILDER = re.compile(r'\bproduct' + _PB_GAP + r'builders?\b|\bbuilders?' + _PB_GAP + r'product\b', re.I)
+BUILDER_NOT = re.compile(r'\b(marketing|sales|recruit\w*|talent|hr|brand|community|team\s+builder|pipeline)\b', re.I)
 _TOP_M  = r'(?:manager|management|owner|lead)'
 _GAP    = r'[\s,\-–—:|(/&)]+(?:of\s+|and\s+)?'
 TOP_QUAL = re.compile(rf'\b{_TOP_Q}\b', re.I)
@@ -128,7 +132,8 @@ TOP_ROLE = re.compile(
 
 def is_top(title):
     t = title or ""
-    return bool(TOP_BUILDER.search(t) or (TOP_QUAL.search(t) and TOP_ROLE.search(t)))
+    return bool((TOP_BUILDER.search(t) and not BUILDER_NOT.search(t))
+                or (TOP_QUAL.search(t) and TOP_ROLE.search(t)))
 
 # ----- software engineering jobs --------------------------------------------
 # Rejected even when the title also says "product operations" etc. A product /
@@ -145,15 +150,101 @@ def is_swe(title):
     return bool(SWE_START.search(t)
                 or (SWE_WORD.search(t) and not PM_ROLE.search(t) and not is_top(t)))
 
+# Operations Manager / Lead, but only the product-, AI- or tech-flavoured kind.
+# Admin-type operations (HR, facilities, field, warehouse, finance, legal,
+# marketing, compliance, KYC/AML, support desks) are left out.
+OPS_ROLE = re.compile(r'operations?\s+(?:manager|lead)\b'
+                      # "Manager, Platform Operations" / "Lead - Product Operations (AI)": a few words may sit between
+                      r'|\b(?:manager|lead)\b[\s,\-–—:|(]+(?:of\s+)?(?:[\w&/]+[\s,\-–—:|(]+){0,3}?operations?\b', re.I)
+OPS_QUAL = re.compile(r'(' + QUAL_AI + r'|\bproduct\b|\bplatforms?\b|\btechnology\b|\btech\b|\btechnical\b'
+                      r'|\bdigital\b|\btransformation\b|\bsystems?\b|\bprocess\b|\bgrowth\b'
+                      r'|\bpayments?\b|\bpartner\b|\brevenue\b|\bbusiness\b|\bstrategy\b|\bimplementation\b)', re.I)
+# fintech / SaaS operations titles that need no qualifier of their own
+OPS_EXTRA = re.compile(r'strategy\s*(?:&|and)\s*operations|\bpartner\s+operations|\bpayments?\s+(?:operations|process)'
+                       r'|implementation\s*(?:&|and)\s*partner|\b(?:api|edi)\s+operations|\bai\s+enablement'
+                       r'|\bai\s+workflow|\b(?:revenue|business)\s+operations\s+(?:manager|lead)', re.I)
+OPS_NOT  = re.compile(r'\b(hr|human|people|admin\w*|facilit\w*|office|field|warehouse|hubs?|logistics|supply|fleet'
+                      r'|finance|financial|accounts?|payroll|legal|marketing|compliance|kyc|aml|edd|fraud|fincrime'
+                      r'|retail|store|branch|clinic\w*|hospital|restaurant|plant|manufacturing|call\s+cent\w+|bpo'
+                      r'|customer\s+support|voice(?:\s+process)?|monitoring|associate)\b', re.I)
+
+def is_ops_target(title):
+    t = title or ""
+    if OPS_NOT.search(t):
+        return False
+    return bool(OPS_EXTRA.search(t) or (OPS_ROLE.search(t) and OPS_QUAL.search(t)))
+
+# Strategy & operations / business management / transformation / strategic
+# programmes (the second career track). Always core.
+STRAT_ROLE = re.compile(r"""
+    strateg(?:y|ic)\s*(?:&|and|/)\s*(?:business\s+)?operations
+  | strategic\s+(?:operations|initiatives?|programmes?|programs?)
+  | strategy\s+execution
+  | business\s+strategy
+  | corporate\s+(?:strategy|development|planning)
+  | strategy\s+(?:analyst|associate|manager|consultant|lead|and\s+planning|&\s+planning)
+  | strategic\s+planning
+  | business\s+(?:operations?|management|execution|performance)\s+(?:analyst|associate|manager|consultant|partner)
+  | business\s+management\b
+  | \bcoo\b | office\s+of\s+(?:the\s+)?coo
+  | founder['’]?s?\s+office
+  | product\s+(?:enablement|delivery\s+analyst|governance|strategy)
+  | (?:business|operations?|operational|digital|process|risk|finance|technology)\s+transformation
+  | transformation\s+programmes?
+  | (?:business\s+)?process\s+(?:improvement|excellence)
+  | operational\s+excellence
+  | programmes?\s+management\s+(?:analyst|associate|office)
+  | (?:business|product|strategic|technical)\s+programmes?\s+(?:manager|associate|analyst|lead)
+  | financial\s+business\s+management
+  | business\s+execution
+  | \bai\s+(?:operations|enablement)
+  | revenue\s+operations\s+(?:analyst|associate|manager)
+""", re.I | re.X)
+STRAT_NOT = re.compile(r'\b(hr|human\s+resources|facilit\w*|warehouse|supply\s+chain|logistics|customer\s+support'
+                       r'|call\s+cent\w+|kyc|aml|payroll|sales|recruit\w*|marketing|admin\w*)\b', re.I)
+
+def is_strat_target(title):
+    t = title or ""
+    return bool(STRAT_ROLE.search(t) and not STRAT_NOT.search(t) and not NOT_CHANGE.search(t))
+
+# "AI Automation Specialist" and kin: an AI / intelligent / agentic / workflow automation
+# specialist, analyst, consultant... Never test, marketing, sales or engineering automation.
+AI_AUTO = re.compile(r'\b(?:ai|gen\s*ai|genai|generative\s+ai|intelligent|agentic|llm|workflow|process|business|rpa)\s*'
+                     r'(?:and\s+|&\s*|/\s*)?(?:ai\s+)?automations?\s+(?:specialist|analyst|associate|consultant|lead|manager|expert|strategist|architect|owner)\b'
+                     r'|\bautomations?\s+(?:specialist|analyst)\s*[-,(]\s*ai\b|\bai\s+(?:specialist|enablement\s+specialist)\b', re.I)
+AI_AUTO_NOT = re.compile(r'\b(test|testing|qa|quality|marketing|sales|seo|email|hr|recruit\w*|payroll|warehouse|plc|scada|industrial|mechanical|robotics|network|devops|infrastructure)\b', re.I)
+
+def is_ai_auto(title):
+    t = title or ""
+    return bool(AI_AUTO.search(t) and not AI_AUTO_NOT.search(t) and not NOT_CHANGE.search(t))
+
 def is_target(title):
     t = title or ""
-    return bool(PRIORITY.search(t)
+    return bool(PRIORITY.search(t) or is_ops_target(t) or is_strat_target(t) or is_ai_auto(t)
                 or (PROGRAM_ROLE.search(t) and PROGRAM_QUAL.search(t))
                 or (PRODUCT_ROLE.search(t) and PRODUCT_QUAL.search(t))
                 or (CHANGE_ROLE.search(t) and not NOT_CHANGE.search(t)))
 
 # obvious non-product functions (only used when nothing product-ish matched)
 EXCLUDE_FUNC = re.compile(r'\b(software|developer|sde|sre|devops|site\s+reliability|data\s+scientist|data\s+analyst|business\s+intelligence|bi\s+analyst|\bqa\b|tester|designer|\bux\b|\bui\b|account\s+executive|sales\b|marketing|recruit|talent|security\s+engineer|network\s+engineer|administrator|financial\s+analyst|accountant|consultant)\b', re.I)
+
+# "AI Solutions Architect" (also "Solutions Architect - AI", "GenAI Solution Architect").
+# Not software / cloud / data / network / security / infrastructure architects.
+AI_SA = re.compile(r'\b(?:ai|gen\s*ai|genai|generative\s+ai|llm|agentic|machine\s+learning|ml)\b[^|]{0,25}\bsolutions?\s+(?:architect|consultant|specialist|engineer\w*)'
+                   r'|\bsolutions?\s+(?:architect|consultant)\b[^|]{0,15}\b(?:ai|gen\s*ai|genai|generative\s+ai|llm|agentic)\b', re.I)
+AI_SA_NOT = re.compile(r'\b(software|cloud|data|network|security|infrastructure|devops|sap|erp|storage|sales\s+engineer|pre-?sales)\b', re.I)
+
+def is_ai_solutions(title):
+    t = title or ""
+    return bool(AI_SA.search(t) and not AI_SA_NOT.search(t))
+
+# Customer Success Manager / Specialist / Associate / Lead ... (not support or sales)
+CS_ROLE = re.compile(r'\bcustomer\s+success\b', re.I)
+CS_NOT = re.compile(r'\b(support|helpdesk|help\s+desk|call\s+cent\w+|voice|chat|sales|account\s+executive|collections|renewals?\s+(?:sales|executive)|intern)\b', re.I)
+
+def is_customer_success(title):
+    t = title or ""
+    return bool(CS_ROLE.search(t) and not CS_NOT.search(t))
 
 def classify_title(title):
     """Return (group, reason). group in reject/core/ai_native/adjacent.
@@ -164,6 +255,11 @@ def classify_title(title):
     # Director / VP / Chief is too senior for anyone.
     if HARD_SENIOR.search(t):
         return "reject", "too senior (title)"
+    # AI Solutions Architect and Customer Success roles are wanted (see below).
+    if is_ai_solutions(t):
+        return "core", "AI solutions architect / forward-deployed"
+    if is_customer_success(t):
+        return "core", "customer success"
     # Software engineering is out, whatever else the title says.
     if is_swe(t):
         return "reject", "engineering role"
@@ -174,8 +270,12 @@ def classify_title(title):
     if is_target(t):
         if PRIORITY.search(t):
             return "core", "TPM / Product Owner"
-        if CHANGE_ROLE.search(t):
+        if CHANGE_ROLE.search(t) or is_ai_auto(t):
             return "core", "AI / automation / transformation role"
+        if is_ops_target(t):
+            return "core", "tech / product operations manager"
+        if is_strat_target(t):
+            return "core", "strategy / business operations / transformation"
         return "core", "program or product role with a target qualifier"
     if CORE.search(t):
         return "core", "core product title"
