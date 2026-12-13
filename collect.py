@@ -136,6 +136,23 @@ OPEN_REMOTE = re.compile(
 # "Remote - APAC (excluding India)", "Worldwide excluding ..." and the like
 CLOSED_REMOTE = re.compile(r"\b(?:excluding|except|not\s+open|outside\s+of)\b|\bus\s+only\b|\busa\s+only\b", re.I)
 
+# Also wanted: Belgium and Austria (jobs there count as a first-choice place, like an
+# Indian city). "Vienna, VA" is in the US, so it is not matched.
+ABROAD = {
+    "Belgium": re.compile(r"\bbelgium\b|\bbelgi[eë]\b|\bbrussels\b|\bbruxelles\b|\bantwerp\b|\bghent\b|\bleuven\b|\bli[eè]ge\b|\bmechelen\b|\bzaventem\b", re.I),
+    "Austria": re.compile(r"\baustria\b|\b[oö]sterreich\b|\bvienna(?!,?\s*(?:va|virginia)\b)|\bwien\b|\bgraz\b|\blinz\b|\bsalzburg\b|\binnsbruck\b|\bklagenfurt\b", re.I),
+}
+ABROAD_CODES = {"be": "Belgium", "at": "Austria", "belgium": "Belgium", "austria": "Austria"}
+
+def abroad_country(loc, country=None):
+    c = ABROAD_CODES.get(str(country or "").strip().lower())
+    if c:
+        return c
+    for name, rx in ABROAD.items():
+        if rx.search(loc or ""):
+            return name
+    return None
+
 def india_info(location_str, country=None):
     """Return (is_india, normalized_city, is_remote_india)."""
     loc = (location_str or "").lower()
@@ -153,6 +170,10 @@ def india_info(location_str, country=None):
             is_india = True
             break
     remote_india = is_india and ("remote" in loc)
+    if not is_india:
+        ab = abroad_country(loc, country)
+        if ab:
+            return True, ab, False
     # Remote jobs open to the world or the region count as remote India: "Worldwide",
     # "Anywhere in the world", "Remote - Global / APAC / Asia / International".
     # A place alone ("Singapore, APAC") or a country-only remote ("Remote - US") does not.
@@ -241,11 +262,17 @@ def smartrecruiters(company, ident):
     # country=in filters to India server-side. No description in the list call
     # - main() fetches it with sr_description() for recent jobs only.
     out = []
+    for cc in ("in", "be", "at"):          # India, Belgium, Austria
+        out += _smartrecruiters_country(company, ident, cc)
+    return out
+
+def _smartrecruiters_country(company, ident, cc):
+    out = []
     offset, limit = 0, 100
     while True:
         data = json.loads(get(
             f"https://api.smartrecruiters.com/v1/companies/{ident}/postings"
-            f"?country=in&limit={limit}&offset={offset}"))
+            f"?country={cc}&limit={limit}&offset={offset}"))
         content = data.get("content", [])
         if not content:
             break
@@ -538,6 +565,16 @@ def wd_detail(base, tenant, site, path):
     return None
 
 def workday(company, ident):
+    out, seen = [], set()
+    for term in ("India", "Belgium", "Austria"):
+        for j in _workday_term(company, ident, term):
+            if j["job_id"] not in seen:
+                seen.add(j["job_id"])
+                out.append(j)
+        time.sleep(1.0)
+    return out
+
+def _workday_term(company, ident, term):
     hostpart, site = ident.split("/", 1)
     tenant, wd = hostpart.split(".", 1)
     base = f"https://{tenant}.{wd}.myworkdayjobs.com"
@@ -549,7 +586,7 @@ def workday(company, ident):
             try:
                 data = json.loads(post_json(f"{base}/wday/cxs/{tenant}/{site}/jobs",
                                             {"appliedFacets": {}, "limit": 20, "offset": offset,
-                                             "searchText": "India"}))
+                                             "searchText": term}))
                 break
             except urllib.error.HTTPError as e:
                 if e.code != 429 or wait == 90:
@@ -818,13 +855,15 @@ def rmkfeed(company, ident):
             m = re.search(rf"<{t}[^>]*>(.*?)</{t}>", it, re.S)
             return html.unescape(m.group(1).strip()) if m else ""
         title, loc = tag("title"), tag("g:location")
-        if not re.search(r"(?:^|,\s*)IN$|\bIndia\b", loc):
+        in_india = bool(re.search(r"(?:^|,\s*)IN$|\bIndia\b", loc))
+        cc = re.search(r",\s*(BE|AT)$", loc)
+        if not in_india and not cc and not abroad_country(loc):
             continue
         desc = tag("description")
         desc = re.sub(r"^<!\[CDATA\[|\]\]>$", "", desc)
-        is_in, city, rem = india_info(loc, "IN")
+        is_in, city, rem = india_info(loc, "IN" if in_india else (cc.group(1) if cc else None))
         out.append(dict(company=company, ats="rmkfeed", source_id=ident, job_id=tag("g:id") or tag("guid"),
-                        title=re.sub(r"\s*\([^()]*,\s*IN\)\s*$", "", title).strip(),
+                        title=re.sub(r"\s*\([^()]*,\s*(?:IN|BE|AT)\)\s*$", "", title).strip(),
                         location_raw=loc, city=city, remote_india=int(rem), posted_at=None,   # filled by sf_fill
                         url=tag("link"), description=plain(html.unescape(desc))))
     return out
@@ -839,9 +878,7 @@ def atlassian(company, ident):
     for j in json.loads(get("https://www.atlassian.com/endpoint/careers/listings")):
         locs = j.get("locations") or []
         text = "; ".join(locs)
-        if "india" not in text.lower():
-            continue
-        is_in, city, rem = india_info(text, "IN")
+        is_in, city, rem = india_info(text)
         if not is_in:
             continue
         url = j.get("applyUrl") or (j.get("portalJobPost") or {}).get("portalUrl", "")
@@ -871,11 +908,11 @@ def goldman(company, ident):
         if not res:
             raise RuntimeError("Goldman search gave no data")
         for j in res.get("items") or []:
-            locs = [l for l in (j.get("locations") or []) if (l.get("country") or "").lower() == "india"]
+            locs = [l for l in (j.get("locations") or []) if (l.get("country") or "").lower() in ("india", "belgium", "austria")]
             if not locs:
                 continue
-            text = "; ".join(f'{l.get("city") or ""}, India' for l in locs)
-            is_in, city, rem = india_info(text, "IN")
+            text = "; ".join(f'{l.get("city") or ""}, {l.get("country")}' for l in locs)
+            is_in, city, rem = india_info(text)
             sid = (j.get("externalSource") or {}).get("sourceId") or j["roleId"]
             out.append(dict(company=company, ats="goldman", source_id=ident, job_id=str(j["roleId"]),
                             title=j.get("jobTitle", ""), location_raw=text, city=city, remote_india=int(rem),

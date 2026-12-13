@@ -34,7 +34,8 @@ LAST_DAYS = 2
 
 # ----- location rules (from the brief) --------------------------------------
 # First choice also includes remote India and jobs that only say "Karnataka".
-LOC_P1       = {"Bengaluru", "Pune", "Mumbai", "Hyderabad", "Chennai"}   # first choice (+ remote India)
+LOC_P1       = {"Bengaluru", "Pune", "Mumbai", "Hyderabad", "Chennai",
+                "Belgium", "Austria"}   # first choice (+ remote India); Belgium / Austria added too
 LOC_P2       = {"Gurugram", "Noida"}                           # also fine
 LOC_REJECT   = {"Kolkata", "Ahmedabad"}                        # not wanted
 LOC_REVIEW   = {"Delhi"}                                       # not listed -> review
@@ -283,6 +284,54 @@ def is_biz_systems(title):
     t = title or ""
     return bool(BIZ_SYS.search(t) and not BIZ_SYS_NOT.search(t))
 
+# Keyword families (all equal priority): AgentOps / AI operations / enablement / implementation /
+# integration, intelligent + workflow + business-process automation, business systems / technology,
+# enterprise applications / solutions / workflow / AI, systems integration, internal tools,
+# business / technology / digital transformation, process excellence, solutions implementation,
+# forward deployed, technical solutions / operations, solutions consulting, business operations,
+# strategy execution, AI governance / evaluation, technical programme management,
+# analytics operations, decision intelligence. Needs a non-engineering role word.
+FAMILY_PHRASE = re.compile(
+    r'\bagent[\s-]?ops\b|\bdigital\s+operations\b|\bai\s+(?:operations|ops|enablement|implementation|integration|governance|evaluation|quality|assurance)\b'
+    r'|\bagentic\s+ai\b|\bintelligent\s+automation\b|\b(?:workflow|business\s+process|process)\s+automation\b'
+    r'|\benterprise\s+(?:ai|applications?|solutions?|workflows?|systems?)\b|\bbusiness\s+(?:systems?|technology|transformation|operations)\b'
+    r'|\b(?:systems?|solutions?)\s+(?:integration|implementation)\b|\binternal\s+(?:tools?|tooling)\b'
+    r'|\b(?:technology|digital)\s+transformation\b|\bforward[\s-]deployed\b|\btechnical\s+(?:solutions?|operations)\b'
+    r'|\bprocess\s+excellence\b|\bsolutions?\s+consulting\b|\bstrategy\s+execution\b|\btechnical\s+programme?s?\s+manage\w*'
+    r'|\banalytics\s+operations\b|\bdecision\s+intelligence\b|\bevaluation\s+(?:and|&)\s+quality\b', re.I)
+FAMILY_ROLE = re.compile(r'\b(?:manager|specialist|analyst|consultant|lead|owner|partner|associate|strategist|coordinator|'
+                         r'program(?:me)?|architect|advisor|administrator)\b', re.I)
+FAMILY_NOT = re.compile(r'\b(sales|hr|human\s+resources|recruit\w*|talent|payroll|account(?:s|ing)?|finance|financial|'
+                        r'support|helpdesk|help\s+desk|network|security|infrastructure|engineer\w*|developer|devops|'
+                        r'test\w*|qa|marketing|intern|warehouse|plc|scada|industrial|mechanical|clinical|legal|'
+                        r'cloud|data\s+(?:engineer|scientist)|software|presales|pre-sales|python|java|mlops|sql|'
+                        r'jira|administrator)\b', re.I)
+
+def is_family(title):
+    t = title or ""
+    return bool(FAMILY_PHRASE.search(t) and FAMILY_ROLE.search(t) and not FAMILY_NOT.search(t)
+                and not NOT_CHANGE.search(t))
+
+# ----- visa sponsorship -----------------------------------------------------
+# Postings that say they will NOT sponsor a visa / need an existing right to work.
+_NEG = r"(?:no|not|never|without|cannot|can['’]?t|unable\s+to|won['’]?t|will\s+not|do(?:es)?\s+not|don['’]?t|not\s+able\s+to|not\s+(?:currently\s+)?(?:offer|provide|available))"
+NO_SPONSOR = re.compile(
+    rf"\b{_NEG}\b[^.;\n]{{0,70}}?\b(?:visa|work\s+permit|immigration|employment)?\s*sponsor\w*"
+    rf"|\bsponsorship\b[^.;\n]{{0,30}}\b(?:is\s+)?(?:not|unavailable|n['’]t)\b[^.;\n]{{0,15}}(?:available|offered|provided|possible)?"
+    r"|\bauthori[sz]ed\s+to\s+work\b[^.;\n]{0,70}\bwithout\b[^.;\n]{0,25}\bsponsor", re.I)
+SPONSOR_OK = re.compile(r"\b(?:will|can|may|do(?:es)?|able\s+to|happy\s+to)\s+(?:provide|offer|support|sponsor)\b[^.;\n]{0,25}\b(?:visa|sponsorship|relocation)|\bvisa\s+sponsorship\s+(?:is\s+)?(?:available|offered|provided)", re.I)
+
+def no_sponsorship(text):
+    """Words from the posting saying it will not sponsor a visa (or needs the right to
+    work already), else ''. Rules only, so check the posting before relying on it."""
+    t = re.sub(r"\s+", " ", text or "")
+    for m in NO_SPONSOR.finditer(t):
+        s = t[max(0, m.start() - 30): m.end() + 40].strip()
+        if SPONSOR_OK.search(t[max(0, m.start() - 60): m.end() + 60]) and not re.search(r"\bnot\s+(?:able|available)", m.group(0), re.I):
+            continue
+        return s[:140]
+    return ""
+
 def classify_title(title):
     """Return (group, reason). group in reject/core/ai_native/adjacent.
 
@@ -305,6 +354,8 @@ def classify_title(title):
     # Your top combinations, in any word order.
     if is_top(t):
         return "core", "top combination"
+    if is_family(t):
+        return "core", "AI ops / business systems / transformation / solutions family"
     # Your target titles (see above) - all core.
     if is_target(t):
         if PRIORITY.search(t):

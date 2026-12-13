@@ -9,6 +9,7 @@ the world ("Worldwide", "Remote - APAC", ...). Staffing / consulting names are s
 
 Run:  python find_remote.py            (writes remote_boards_found.csv, adds nothing)
       python find_remote.py --add      (also adds the new boards to companies.csv)
+      python find_remote.py --add --any   (also keeps readable boards with no India/world job open now)
 """
 
 import csv, io, re, sys, time, zipfile, urllib.request
@@ -106,6 +107,8 @@ def check(item):
     except Exception:
         return name, None, 0, 0
 
+ANY = "--any" in sys.argv
+
 def main():
     add = "--add" in sys.argv
     comp = companies()
@@ -114,7 +117,11 @@ def main():
     found = []
     with ThreadPoolExecutor(8) as ex:
         for n, (name, hit, jobs, good) in enumerate(ex.map(check, comp.items()), 1):
-            if hit and jobs > 0 and (hit[0], hit[1].lower()) not in seen and not RISKY.search(name):
+            # --any: keep a readable board even with no India/world job open right now, but only
+            # when the board name looks like the company (the careers page can link a partner's board)
+            nm, idn = re.sub(r"[^a-z0-9]", "", name.lower()), re.sub(r"[^a-z0-9]", "", hit[1].lower()) if hit else ""
+            same = bool(hit) and len(nm) >= 3 and (nm[:4] in idn or idn[:4] in nm)
+            if hit and (jobs > 0 or (ANY and same)) and (hit[0], hit[1].lower()) not in seen and not RISKY.search(name):
                 found.append((name, hit[0], hit[1], jobs, good))
             if n % 100 == 0:
                 print(f"  {n} checked, {len(found)} boards with open-to-India/world jobs", flush=True)

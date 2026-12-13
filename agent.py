@@ -30,7 +30,7 @@ from pathlib import Path
 
 from collect import BLOCKLIST
 from filter_jobs import (GROUP_ORDER, REJECT_AT_YEARS, SENIOR_REJECT_AT_YEARS, TIER_RANK,
-                         classify_title, is_senior, is_top, loc_tier, parse_exp)
+                         classify_title, is_senior, is_top, loc_tier, no_sponsorship, parse_exp)
 from judge_jobs import fetch_full
 
 try:
@@ -82,8 +82,9 @@ solutions roles and, as a last choice, product analyst or business analyst. Has 
 sales-facing or pre-sales work inside a product role is fine and not a doubt. NOT
 software engineering, marketing, support, or pure sales jobs with no product work.
 Any industry or company. Cities, equally first: Bengaluru, Mumbai, Hyderabad, Pune,
-Chennai or remote India (only if the posting is open to India-based candidates);
-then Gurugram or Noida. A minimum of 0, 1, 2 or 3 years fits, with no
+Chennai or remote India (only if the posting is open to India-based candidates),
+and also Belgium and Austria (a job there is not a wrong city; note in "concern" if the
+posting says it will not sponsor a visa); then Gurugram or Noida. A minimum of 0, 1, 2 or 3 years fits, with no
 doubt on experience; 4 is a stretch; 5+ is not suitable.
 
 HOW TO WORK: you start with only the title. Choose tools as you need them and stop
@@ -480,6 +481,9 @@ def check_verdict(v, job):
     if mba_note and out["verdict"] != "skip":
         out["verdict"] = "mba"
         out["concern"] = f'MBA required: "{mba_note}"'
+    spons = no_sponsorship(job_text(job))
+    if spons and out["verdict"] != "skip":
+        out["concern"] = ((out["concern"] + " | ") if out["concern"] else "") + f'NO VISA SPONSORSHIP: "{spons}"'
     return out, None
 
 # ---------------------------------------------------------------- the agent loop
@@ -669,10 +673,10 @@ def write_report(con):
     marked = {r["uid"]: r["good"] for r in con.execute("SELECT uid, good FROM feedback")}
     # jobs the agent has not researched yet have no verdict: find their id in jobs.db
     # so they can be rated too
-    uid_by_url, contacts = {}, {}
+    uid_by_url, contacts, nosponsor = {}, {}, {}
     try:
         jdb = sqlite3.connect(f"file:{JOBS_DB.as_posix()}?mode=ro", uri=True)
-        urls = [j["url"] for j in listed.values()]
+        urls = [j["url"] for j in listed.values()] + [r["url"] for r in rows]
         for i in range(0, len(urls), 500):
             chunk = urls[i:i + 500]
             for u, uid, desc in jdb.execute(f"SELECT url, uid, description FROM jobs WHERE url IN ({','.join('?' * len(chunk))})", chunk):
@@ -680,6 +684,9 @@ def write_report(con):
                 found = posting_contacts(desc)
                 if found:
                     contacts[u] = found
+                sp = no_sponsorship(desc)
+                if sp:
+                    nosponsor[u] = sp
         jdb.close()
     except Exception:
         pass
@@ -706,6 +713,9 @@ def write_report(con):
         meta += [f"posted {e((j or r)['posted_at'][:10])}"]
         out = (f"<div class='j'>{tag}<a href='{link(url)}' target='_blank' rel='noopener'>"
                f"{e((r or j)['title'])}</a><div class='m'>{' &middot; '.join(meta)}</div>")
+        if nosponsor.get(url):
+            out += ("<div class='c'><b>No visa sponsorship</b> (or right to work required): &ldquo;"
+                    + e(nosponsor[url]) + "&rdquo;</div>")
         if contacts.get(url):
             out += "<div class='m'>Contact in the posting: " + e(", ".join(contacts[url])) + "</div>"
         uid = r["uid"] if r else uid_by_url.get(url)
