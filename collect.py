@@ -544,9 +544,16 @@ def workday(company, ident):
     today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     out, offset = [], 0
     while offset < WD_MAX_JOBS:
-        data = json.loads(post_json(f"{base}/wday/cxs/{tenant}/{site}/jobs",
-                                    {"appliedFacets": {}, "limit": 20, "offset": offset,
-                                     "searchText": "India"}))
+        for wait in (0, 20, 45, 90):          # Workday answers 429 when asked too fast: back off
+            time.sleep(wait)
+            try:
+                data = json.loads(post_json(f"{base}/wday/cxs/{tenant}/{site}/jobs",
+                                            {"appliedFacets": {}, "limit": 20, "offset": offset,
+                                             "searchText": "India"}))
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or wait == 90:
+                    raise
         posts = data.get("jobPostings") or []
         if offset == 0:
             total = data.get("total") or 0      # Workday reports it on the first page only
@@ -1065,7 +1072,7 @@ def main():
     # Boards are fetched in parallel; everything touching jobs.db stays on this
     # thread, one board at a time.
     fetcher = Fetcher()
-    pools = {a: ThreadPoolExecutor(PER_ATS) for a in ADAPTERS}
+    pools = {a: ThreadPoolExecutor(2 if a == "workday" else PER_ATS) for a in ADAPTERS}   # Workday is touchy
     futures = {pools[x[1]].submit(fetcher.fetch, *x): x for x in todo}
     for fut in as_completed(list(futures)):
         name, ats, ident = futures.pop(fut)   # pop: frees the board's data afterwards

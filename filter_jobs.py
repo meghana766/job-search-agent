@@ -214,9 +214,28 @@ AI_AUTO = re.compile(r'\b(?:ai|gen\s*ai|genai|generative\s+ai|intelligent|agenti
                      r'|\bautomations?\s+(?:specialist|analyst)\s*[-,(]\s*ai\b|\bai\s+(?:specialist|enablement\s+specialist)\b', re.I)
 AI_AUTO_NOT = re.compile(r'\b(test|testing|qa|quality|marketing|sales|seo|email|hr|recruit\w*|payroll|warehouse|plc|scada|industrial|mechanical|robotics|network|devops|infrastructure)\b', re.I)
 
+# AI automation / internal-tools builders, in any wording: "Internal Tools Builder",
+# "AI Automation Builder", "AI Workflow Builder", "Agent Builder", "No-Code Specialist",
+# "Internal Tools Analyst", "AI Operations Specialist", "AI Implementation Consultant", ...
+_GAP = r'(?:[\s,/&()|:–—-]+[\w.+]+){0,2}?[\s,/&()|:–—-]+'
+_AIW = (r'(?:ai|gen\s*ai|genai|llm|agent(?:ic|s)?|automations?|workflows?|internal\s+tools?|internal\s+tooling|no[-\s]?code|'
+        r'low[-\s]?code|rpa|business\s+automation|process\s+automation|intelligent\s+automation)')
+_RLS = r'(?:specialist|analyst|associate|consultant|lead|manager|owner|operator|strategist|expert|partner|architect)'
+AI_BUILD = re.compile(
+    rf'\b{_AIW}{_GAP}builders?\b|\bbuilders?{_GAP}{_AIW}\b'
+    rf'|\binternal\s+(?:tools?|tooling|systems)\s+{_RLS}\b'
+    rf'|\b(?:no[-\s]?code|low[-\s]?code)\s+(?:\w+\s+)?{_RLS}\b'
+    rf'|\bai\s+(?:operations|ops|implementation|enablement|adoption|workflow)\s+{_RLS}\b'
+    rf'|\b(?:workflow|process|business|it|intelligent)\s+automation\s+{_RLS}\b'
+    rf'|\bautomation\s+(?:and\s+ai\s+)?{_RLS}\b', re.I)
+AI_BUILD_NOT = re.compile(r'\b(test|testing|qa|quality|marketing|sales|seo|email|hr|recruit\w*|talent|payroll|warehouse|plc|scada|'
+                          r'industrial|mechanical|robotics|network|devops|infrastructure|engineer\w*|developer|team\s+builder|'
+                          r'pipeline|brand|community|website)\b', re.I)
+
 def is_ai_auto(title):
     t = title or ""
-    return bool(AI_AUTO.search(t) and not AI_AUTO_NOT.search(t) and not NOT_CHANGE.search(t))
+    return bool((AI_AUTO.search(t) and not AI_AUTO_NOT.search(t) and not NOT_CHANGE.search(t))
+                or (AI_BUILD.search(t) and not AI_BUILD_NOT.search(t)))
 
 def is_target(title):
     t = title or ""
@@ -234,9 +253,13 @@ AI_SA = re.compile(r'\b(?:ai|gen\s*ai|genai|generative\s+ai|llm|agentic|machine\
                    r'|\bsolutions?\s+(?:architect|consultant)\b[^|]{0,15}\b(?:ai|gen\s*ai|genai|generative\s+ai|llm|agentic)\b', re.I)
 AI_SA_NOT = re.compile(r'\b(software|cloud|data|network|security|infrastructure|devops|sap|erp|storage|sales\s+engineer|pre-?sales)\b', re.I)
 
+# "Deployment Strategist", "AI Deployment Strategist", "Forward Deployed Strategist" (Palantir-style)
+DEPLOY = re.compile(r'\b(?:deployment|deployed|implementation)\s+(?:strategists?|strategy\s+(?:lead|manager|associate|analyst))\b'
+                    r'|\bforward[\s-]deployed\s+(?:strategist|ai\s+strategist|product\s+(?:manager|strategist))\b', re.I)
+
 def is_ai_solutions(title):
     t = title or ""
-    return bool(AI_SA.search(t) and not AI_SA_NOT.search(t))
+    return bool((AI_SA.search(t) and not AI_SA_NOT.search(t)) or (DEPLOY.search(t) and not AI_SA_NOT.search(t)))
 
 # Customer Success Manager / Specialist / Associate / Lead ... (not support or sales)
 CS_ROLE = re.compile(r'\bcustomer\s+success\b', re.I)
@@ -245,6 +268,20 @@ CS_NOT = re.compile(r'\b(support|helpdesk|help\s+desk|call\s+cent\w+|voice|chat|
 def is_customer_success(title):
     t = title or ""
     return bool(CS_ROLE.search(t) and not CS_NOT.search(t))
+
+# Business-systems / technology-business consulting roles:
+# "Senior Technology Business Systems Consultant", "Business Systems Analyst",
+# "Technology Business Partner", "Enterprise Systems Consultant".
+BIZ_SYS = re.compile(
+    r'\b(?:business|enterprise|corporate)\s+systems?\s+(?:consultant|analyst|specialist|manager|lead|partner|owner|associate)\b'
+    r'|\b(?:technology|technical|digital|it|enterprise)\s+business\s+(?:systems?\s+)?(?:consultant|analyst|partner|manager|associate|lead)\b'
+    r'|\b(?:technology|digital)\s+(?:business\s+)?(?:systems?\s+)?consultant\b', re.I)
+BIZ_SYS_NOT = re.compile(r'\b(sales|finance|financial|account(?:s|ing)?|payroll|hr|recruit\w*|support|network|security|'
+                         r'infrastructure|engineer\w*|developer|devops|test\w*|qa|intern)\b', re.I)
+
+def is_biz_systems(title):
+    t = title or ""
+    return bool(BIZ_SYS.search(t) and not BIZ_SYS_NOT.search(t))
 
 def classify_title(title):
     """Return (group, reason). group in reject/core/ai_native/adjacent.
@@ -260,6 +297,8 @@ def classify_title(title):
         return "core", "AI solutions architect / forward-deployed"
     if is_customer_success(t):
         return "core", "customer success"
+    if is_biz_systems(t):
+        return "core", "business systems / technology consulting"
     # Software engineering is out, whatever else the title says.
     if is_swe(t):
         return "reject", "engineering role"
