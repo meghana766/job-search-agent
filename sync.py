@@ -19,7 +19,8 @@ TABLES = {
     "verdicts": ("verdicts", "uid", """uid text, id bigint, company text, title text,
         location text, posted_at text, url text, verdict text, score int,
         min_years double precision, years_note text, recruiter int, ai_related int,
-        reason text, concern text, steps text, tokens int, model text, judged_at text"""),
+        reason text, concern text, steps text, tokens int, model text, judged_at text,
+        pay text, pay_note text"""),
     "feedback": ("feedback", "uid", "uid text, good int, why text, at text"),
     "usage":    ("usage", "local_id", "local_id bigint, at text, tokens int"),
 }
@@ -48,6 +49,8 @@ def main():
                 cols = [c.split()[0] for c in spec.split(",")]
                 remote.execute(f"create table if not exists public.{table} "
                                f"({spec}, primary key ({key}))")
+                for col in spec.split(","):       # columns added later reach older tables too
+                    remote.execute(f"alter table public.{table} add column if not exists {col.strip()}")
                 # no policies: Supabase's public API keys can't read or write
                 remote.execute(f"alter table public.{table} enable row level security")
 

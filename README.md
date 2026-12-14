@@ -24,7 +24,7 @@ Clicks are saved to Supabase and to `agent.db`. Keep its window open while marki
 |----------|------------------|---------------------------------------------------------------------|
 | collect  | `collect.py`     | Reads every company's public job feed, keeps India jobs from the last 2 days in `jobs.db` |
 | filter   | `filter_jobs.py` | Applies the brief (title, experience, city) and writes `shortlist.csv` |
-| agent    | `agent.py`       | AI agent researches up to 14 jobs a day and writes `agent_report.html` |
+| agent    | `agent.py`       | AI agent researches up to 30 jobs a day (every candidate, focus roles first) and writes `agent_report.html` |
 | sync     | `sync.py`        | Copies verdicts, feedback and token use from `agent.db` to Supabase (one way, nothing deleted there). Needs `psycopg[binary]` and the `SUPABASE_DB_URL` user variable |
 
 Each step is isolated: if one fails, the others still run. `run.log` records every
@@ -46,7 +46,8 @@ for the company, check your past feedback - until it can give a verdict: apply,
 maybe or skip. It can only read and recommend. The code enforces the limits: steps
 and tokens, your years rule, a word-for-word quote for any experience figure, and an
 employer check before "apply". The code also reads the posting's own years and, if the
-model's figure is lower, asks again and then caps the job at "maybe". Jobs requiring an MBA go on their own list; analyst
+model's figure is lower, asks again and then caps the job at "maybe". Jobs requiring an MBA go on their own list, and so do jobs whose pay is stated or
+likely under 25 LPA (the agent can search salary sites for the role); analyst
 roles are listed last.
 
     python agent.py                  # research now

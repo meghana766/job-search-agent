@@ -2,11 +2,12 @@
 Phase 2 - Title + experience filter (rules only, no LLM).
 
 Reads the India jobs collected in jobs.db and classifies each against the
-brief into: core / ai_native / adjacent, dropping rejects.
-(core = all your target roles: Product Owner, Product Manager, Program Manager,
- technical / technology / digital / platform / AI / automation / research
- program and product roles, AI / automation / transformation managers, and
- business-systems / enterprise roles.)
+brief into: core / ai_native / product / adjacent, dropping rejects.
+(product = plain Product Manager / Owner / Program Manager with no AI or tech
+ angle: listed below your AI ops / solutions / business execution focus.)
+(core = your target roles, focus first: AI operations / enablement, AI solutions /
+ deployment, business execution / strategy & ops, automation, business systems;
+ then technical / digital / platform / AI / automation product and program roles.)
 
 Experience: any job asking 5+ years is rejected. A Senior / Sr / Lead /
 Principal / Staff / Group title is NOT rejected for its title - its
@@ -63,6 +64,10 @@ AI_WORD   = re.compile(r'\b(ai|gen\s*ai|genai|llms?|agents?|agentic|automations?
 AI_SHAPE  = re.compile(r'\b(ops|operations|deployment|forward[-\s]deployed|specialist|solutions|enablement|application operations)\b', re.I)
 
 CORE = re.compile(r'(product\s+manager|product\s+owner|product\s+builder|product\s+management|product\s+lead\b|technical\s+product|associate\s+product|product\s+operations|product\s+strateg|product\s+specialist|product\s+experience|product\s+ops)', re.I)
+# Of those, the ops / specialist / technical kind stay core; a plain Product Manager /
+# Owner / Lead with no AI or tech angle goes to the lower "product" group.
+CORE_KEEP = re.compile(r'(product\s+builder|technical\s+product|product\s+operations|product\s+ops|product\s+specialist'
+                       r'|product\s+experience|product\s+strateg)', re.I)
 # Also core: plain Program Manager (no qualifier) and the business-systems /
 # enterprise roles (your list 5).
 CORE_PROGRAM = re.compile(r'program(?:me)?s?\s+(?:manag|lead\b)', re.I)
@@ -332,8 +337,111 @@ def no_sponsorship(text):
         return s[:140]
     return ""
 
+# ----- AI-automation roles with a generic title ------------------------------
+# e.g. LSEG "Technical Specialist": the title says nothing, the description is all
+# GenAI / Python / SQL / automation / STP / data-quality work. Only used when the
+# title matched nothing else; the job goes to ai_native for the agent to judge.
+DESC_AI   = re.compile(r'generative\s+ai|\bgen\s*ai\b|\bllms?\b|machine\s+learning|intelligent\s+automation|\bagentic\b'
+                       r'|\bai\s+(?:adoption|tools?|solutions?|enabled|agents?|governance)|\bai[\s-]+(?:powered|driven)', re.I)
+DESC_AUTO = re.compile(r'automat\w*|straight[\s-]through|\bstp\b|process\s+(?:improvement|simplification|efficiency|excellence)'
+                       r'|manual\s+(?:effort|activities|intervention|work|tasks)|reconciliation|data[\s-]quality'
+                       r'|exception\s+(?:report\w*|monitoring|management)|quality\s+controls?', re.I)
+DESC_TOOL = re.compile(r'\bpython\b|\bsql\b|power\s+automate|\bapis?\b|power\s+bi|\buipath\b|\bn8n\b|\bzapier\b', re.I)
+GENERIC_ROLE = re.compile(r'\b(specialist|analyst|associate|consultant|expert|sme|officer|executive|lead|manager|partner|owner|strategist)\b', re.I)
+GENERIC_NOT  = re.compile(r'\b(engineer\w*|developer|sdet|qa|test\w*|security|sales|marketing|recruit\w*|hr|payroll|audit|accountant'
+                          r'|accounting|finance|network|devops|support|intern|scientist|administrator|designer|data\s+analyst|reporting|mis)\b', re.I)
+
+def is_desc_ai_automation(title, text):
+    """True when a generic non-engineering title hides an AI / automation / data-quality job."""
+    t, d = title or "", text or ""
+    if not GENERIC_ROLE.search(t) or GENERIC_NOT.search(t):
+        return False
+    return (len({m.lower() for m in DESC_AI.findall(d)}) >= 2 and len(DESC_AUTO.findall(d)) >= 5
+            and len({m.lower() for m in DESC_TOOL.findall(d)}) >= 2)
+
+# ----- JD first: what the work is, whatever the title says -------------------
+# Distinct phrases of four kinds in the description. Your priority 1 (AI ops /
+# solutions / business execution with a pinch of tech) needs some of each.
+JD_AI   = re.compile(r'generative\s+ai|\bgen\s*ai\b|\bllms?\b|large\s+language|machine\s+learning|\bagentic\b|ai\s+agents?'
+                     r'|\bcopilot\b|prompt\s+engineering|intelligent\s+automation|\bai[\s-]+(?:powered|driven|enabled|first|native)'
+                     r'|\bai\s+(?:adoption|tools?|solutions?|enablement|operations|governance|use\s+cases?|initiatives?|workflows?'
+                     r'|models?|platforms?|transformation|deployment|implementation)', re.I)
+JD_OPS  = re.compile(r'\bautomat\w*|\bworkflows?\b|process\s+(?:improvement|optimi[sz]ation|re-?design|excellence|simplification)'
+                     r'|operational\s+(?:efficiency|excellence)|straight[\s-]through|\brpa\b|no[\s-]code|low[\s-]code|\bn8n\b'
+                     r'|zapier|power\s+automate|internal\s+tools', re.I)
+JD_BIZ  = re.compile(r'cross[\s-]functional|stakeholders?|business\s+case|operating\s+model|\bkpis?\b|strategy\s+execution'
+                     r'|transformation|implementation|deployment|\badoption\b|change\s+management|solution\s+design|use\s+cases?'
+                     r'|business\s+outcomes|\broi\b|go[\s-]live|rollout', re.I)
+JD_TECH = re.compile(r'\bpython\b|\bsql\b|\bapis?\b|integrations?|power\s+bi|dashboards?|\bjson\b|webhooks?|\bcrm\b'
+                     r'|salesforce|servicenow', re.I)
+# a job that is really software engineering, whatever its title
+JD_ENG  = re.compile(r'(?:design|build|write|develop)\w*\s+(?:scalable|production|high[\s-]quality|robust)\s+'
+                     r'(?:code|software|services|systems|backend)|code\s+reviews?|microservices|\bci/cd\b|kubernetes|unit\s+tests?', re.I)
+# titles a JD can never promote (other functions, even if the JD talks about AI)
+JD_TITLE_NOT = re.compile(r'\b(engineer\w*|developer|sdet|qa|test\w*|security|sales|marketing|recruit\w*|hr|hrbp|payroll|audit\w*'
+                          r'|accountant|accounting|finance|financial|network|devops|support|intern|scientist|science|administrator'
+                          r'|designer|data\s+analyst|reporting|mis|legal|counsel|account\s+executive|business\s+development|tax'
+                          r'|treasury|accounts?\s+management|key\s+accounts?|strategic\s+accounts?|customer\s+service|deal\s+desk'
+                          r'|java|iot)\b', re.I)
+
+def jd_signals(text):
+    """(ai, ops, biz, tech, eng) - distinct matches of each kind in the description."""
+    d = text or ""
+    n = lambda rx: len({m.lower() for m in rx.findall(d)})
+    return n(JD_AI), n(JD_OPS), n(JD_BIZ), n(JD_TECH), len(JD_ENG.findall(d))
+
+def jd_level(text):
+    """'rescue' - clearly priority-1 work (strong enough to list a job its title missed),
+    'focus' - priority-1 work, 'tech' - some AI / automation / tech, 'none' - none of it,
+    None - no description to judge."""
+    if len(text or "") < 300:
+        return None
+    a, o, b, te, eng = jd_signals(text)
+    if eng >= 2:
+        return "tech"
+    if a >= 3 and o >= 2 and b >= 4 and te >= 1:
+        return "rescue"
+    if a >= 2 and o >= 2 and b >= 3 and te >= 1:
+        return "focus"
+    return "none" if a == 0 and o == 0 and te == 0 else "tech"
+
+def classify_job(title, text):
+    """JD first. Returns (group, reason, focus); focus orders jobs inside a group:
+    0 = priority 1 (AI ops / solutions / business execution with tech), 1 = AI / tech
+    product or program, 2 = the rest. The title is only a fallback when there is no
+    description, and still rules out other functions (engineering, sales, HR ...)."""
+    t = title or ""
+    group, reason = classify_title(t)
+    focus = focus_rank(t)
+    level = jd_level(text)
+    if level is None:
+        return group, reason, focus
+    if HARD_SENIOR.search(t) or reason == "engineering role" or JD_TITLE_NOT.search(t):
+        return group, reason, focus
+    if level == "rescue" or (level == "focus" and group != "reject"):
+        return "core", f"JD: AI ops / solutions / execution work ({reason})", 0
+    if group == "reject" and is_desc_ai_automation(t, text):
+        return "core", "JD: AI automation / data-quality work", 0
+    if group != "reject" and focus == 0 and level == "none":
+        return group, reason + "; JD has no AI / automation / tech", 2
+    return group, reason, focus
+
+def focus_rank(title):
+    """Order inside a group - your focus first:
+    0 = AI operations / solutions / business execution / automation / business systems,
+    1 = AI or technical product / program roles, 2 = everything else."""
+    t = title or ""
+    if (is_family(t) or is_ai_auto(t) or is_ai_solutions(t) or is_strat_target(t) or is_ops_target(t)
+            or is_biz_systems(t) or (CHANGE_ROLE.search(t) and not NOT_CHANGE.search(t))
+            or (AI_WORD.search(t) and AI_SHAPE.search(t) and not PM_ROLE.search(t))):
+        return 0
+    if is_top(t) or is_target(t) or CORE_KEEP.search(t):
+        return 1
+    return 2
+
 def classify_title(title):
-    """Return (group, reason). group in reject/core/ai_native/adjacent.
+    """Return (group, reason). group in reject/core/ai_native/product/adjacent.
+    product = plain Product Manager / Owner / Program Manager with no AI or tech angle.
 
     Senior / Lead / etc. are not judged here - main() checks their years."""
     t = title or ""
@@ -359,6 +467,8 @@ def classify_title(title):
     # Your target titles (see above) - all core.
     if is_target(t):
         if PRIORITY.search(t):
+            if re.search(r'product\s+owner', t, re.I) and not PRODUCT_QUAL.search(t) and not PROGRAM_QUAL.search(t):
+                return "product", "plain Product Owner (no AI / tech angle)"
             return "core", "TPM / Product Owner"
         if CHANGE_ROLE.search(t) or is_ai_auto(t):
             return "core", "AI / automation / transformation role"
@@ -367,18 +477,20 @@ def classify_title(title):
         if is_strat_target(t):
             return "core", "strategy / business operations / transformation"
         return "core", "program or product role with a target qualifier"
+    if CORE_KEEP.search(t):
+        return "core", "product ops / specialist / technical product"
     if CORE.search(t):
-        return "core", "core product title"
+        return "product", "plain product title (no AI / tech angle)"
     if CORE_PROGRAM.search(t):
-        return "core", "program manager"
+        return "product", "plain program manager"
     if CORE_ENTERPRISE.search(t):
         return "core", "business systems / enterprise role"
     # engineering is excluded even when AI signals are present (e.g. "Forward
     # Deployed Engineer") - she is moving away from engineering roles.
     if re.search(r'\b(engineer|engineering|developer|sde|programmer|architect|architects)\b', t, re.I):
         return "reject", "engineering role"
-    if ai:
-        return "ai_native", "AI/automation role - review"
+    if ai:   # AI ops / deployment / enablement / solutions titles: your focus
+        return "core", "AI ops / deployment / enablement role"
     if ADJ.search(t):
         return "adjacent", "adjacent role"
     if EXCLUDE_FUNC.search(t):
@@ -460,7 +572,7 @@ def loc_tier(city, remote_india, location_raw):
     return "review", (location_raw or "India")
 
 TIER_RANK = {"p1": 0, "p2": 1, "review": 2}
-GROUP_ORDER = ["core", "ai_native", "adjacent"]
+GROUP_ORDER = ["core", "ai_native", "product", "adjacent"]
 
 def main():
     days = LAST_DAYS
@@ -476,7 +588,7 @@ def main():
 
     kept = []
     seen_roles = set()   # drop repeat postings of the same role (company+title+city)
-    counts = {"core": 0, "ai_native": 0, "adjacent": 0, "reject": 0}
+    counts = {g: 0 for g in GROUP_ORDER + ["reject"]}
     for r in rows:
         # one row per posting link. (Same company+title+city can be two genuinely
         # different openings - e.g. two "Product Manager II" on different teams.)
@@ -486,7 +598,7 @@ def main():
         if (r["source_id"] or "").lower() in BLOCKLIST:
             counts["reject"] += 1
             continue
-        tgroup, treason = classify_title(r["title"])
+        tgroup, treason, focus = classify_job(r["title"], r["description"])
         if tgroup == "reject":
             counts["reject"] += 1
             continue
@@ -506,17 +618,19 @@ def main():
             "group": group, "company": r["company"], "title": r["title"],
             "location": lname, "tier": ltier, "exp": exp_label,
             "posted_at": r["posted_at"][:10], "url": r["url"],
+            "priority": focus + 1, "why": treason,
         })
 
-    # sort: group order, then your top combinations, then location tier, then date
+    # sort: group order, then your focus judged from the JD (AI ops / solutions /
+    # business execution first), then location tier, then date
     kept.sort(key=lambda j: (GROUP_ORDER.index(j["group"]),
-                             not is_top(j["title"]),
+                             j["priority"],
                              TIER_RANK.get(j["tier"], 9),
                              j["posted_at"]), reverse=False)
 
     with open(EXPORT, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["group", "company", "title",
-                                          "location", "exp", "posted_at", "url"])
+        w = csv.DictWriter(f, fieldnames=["group", "priority", "company", "title",
+                                          "location", "exp", "posted_at", "url", "why"])
         w.writeheader()
         for j in kept:
             w.writerow({k: j[k] for k in w.fieldnames})
@@ -529,12 +643,11 @@ def main():
             continue
         print(f"=== {g.upper()} ({len(group_jobs)}) ===")
         for j in group_jobs:
-            print(f"  [{j['tier']:<6}] {j['company']:<14} {j['title'][:50]:<50} "
+            print(f"  P{j['priority']} [{j['tier']:<6}] {j['company']:<14} {j['title'][:50]:<50} "
                   f"| {j['location']:<16} | {j['exp']}")
         print()
     print(f"Kept {len(kept)}  |  Rejected {counts['reject']}")
-    print(f"  core={counts['core']} ai_native={counts['ai_native']} "
-          f"adjacent={counts['adjacent']}")
+    print("  " + " ".join(f"{g}={counts[g]}" for g in GROUP_ORDER))
     print(f"Exported -> {EXPORT.name}")
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ CONSOLE_LOG = BASE / "run_console.log"
 
 WAIT_NET_MIN     = 10    # how long to wait for internet before giving up
 NET_CHECK_EVERY  = 20    # seconds between internet checks while waiting
-AGENT_MAX_MIN    = 30    # hard cap on the AI agent
+AGENT_MAX_MIN    = 50    # hard cap on the AI agent (up to 30 jobs at the per-minute token limit)
 SYNC_MAX_MIN     = 5     # hard cap on the Supabase copy
 LOCK_MAX_HOURS   = 3     # a lock older than this is treated as left over
 NET_HOSTS = [("boards-api.greenhouse.io", 443), ("api.lever.co", 443)]

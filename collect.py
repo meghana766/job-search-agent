@@ -64,6 +64,14 @@ INDIA_CITIES = {
     "noida": "Noida", "delhi": "Delhi", "new delhi": "Delhi",
     "chennai": "Chennai", "kolkata": "Kolkata", "ahmedabad": "Ahmedabad",
 }
+# Workday-style site codes such as "IND-BLR-Divyasree Technopolis" (LSEG and others):
+# an "IND-" prefix means India; the short code after it is the city.
+IND_PREFIX = re.compile(r"(?:^|[\s,;|(])ind[-_\s]+([a-z]{3})?", re.I)
+IND_CODES = {"blr": "Bengaluru", "ban": "Bengaluru", "bng": "Bengaluru", "hyd": "Hyderabad",
+             "bom": "Mumbai", "mum": "Mumbai", "pnq": "Pune", "pun": "Pune",
+             "maa": "Chennai", "chn": "Chennai", "che": "Chennai", "del": "Delhi",
+             "ggn": "Gurugram", "gur": "Gurugram", "noi": "Noida", "ccu": "Kolkata",
+             "kol": "Kolkata", "amd": "Ahmedabad"}
 
 # ---------------------------------------------------------------- helpers
 def get(url):
@@ -169,6 +177,10 @@ def india_info(location_str, country=None):
             city = norm
             is_india = True
             break
+    m = IND_PREFIX.search(loc)
+    if m:
+        is_india = True
+        city = city or IND_CODES.get((m.group(1) or "").lower())
     remote_india = is_india and ("remote" in loc)
     if not is_india:
         ab = abroad_country(loc, country)
@@ -553,16 +565,25 @@ def wd_age_days(text):
 
 def wd_detail(base, tenant, site, path):
     """The job's own record, or None (Workday answers 429 when asked too fast)."""
-    for attempt in (1, 2):
+    for wait in (4, 12, None):            # back off: Workday throttles bursts of detail calls
         try:
             return json.loads(get(f"{base}/wday/cxs/{tenant}/{site}{path}")).get("jobPostingInfo") or {}
         except urllib.error.HTTPError as e:
-            if e.code != 429:
+            if e.code != 429 or wait is None:
                 return None
-            time.sleep(4)
+            time.sleep(wait)
         except Exception:
             return None
     return None
+
+def wd_description(url):
+    """Full description of a Workday job from its public page link, or ''."""
+    m = re.match(r"(https://([\w-]+)\.(wd\d+)\.myworkdayjobs\.com)/(?:[a-z]{2}-[A-Z]{2}/)?([^/]+)(/job/.+)$", url or "")
+    if not m:
+        return ""
+    base, tenant, _, site, path = m.groups()
+    info = wd_detail(base, tenant, site, path)
+    return plain((info or {}).get("jobDescription", ""))
 
 def workday(company, ident):
     out, seen = [], set()

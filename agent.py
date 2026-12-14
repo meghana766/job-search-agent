@@ -28,9 +28,9 @@ from collections import Counter
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-from collect import BLOCKLIST
+from collect import BLOCKLIST, wd_description
 from filter_jobs import (GROUP_ORDER, REJECT_AT_YEARS, SENIOR_REJECT_AT_YEARS, TIER_RANK,
-                         classify_title, is_senior, is_top, loc_tier, no_sponsorship, parse_exp)
+                         classify_job, classify_title, is_senior, is_top, loc_tier, no_sponsorship, parse_exp)
 from judge_jobs import fetch_full
 
 try:
@@ -52,40 +52,67 @@ MODEL   = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
 
 # ----- limits ---------------------------------------------------------------
 MAX_STEPS        = 7         # model calls per job, then it must decide
-JOBS_PER_DAY     = 14
+JOBS_PER_DAY     = 30        # every candidate gets researched; ~5.5k tokens each fits the daily budget
 TOKENS_PER_DAY   = 185_000   # Groq's free plan allows 200,000
 TOKENS_PER_MIN   = 7_000     # free plan: 8,000
 MAX_OUT          = 900       # tokens per reply
 MAX_JOB_CHARS    = 7_000     # longer posts: start and end are kept
-LOOK_BACK_DAYS   = 4         # unjudged jobs this recent are still candidates
+LOOK_BACK_DAYS   = 6         # unjudged jobs this recent are still candidates
 REPORT_DAYS      = 3
+PAY_FLOOR_LPA    = 25        # pay likely under this (lakh / year) -> its own list
 HIDE_YEARS       = 6      # jobs asking this many years or more are never researched or listed
 
 GOAL = """You are a job research agent. Goal: decide whether ONE job is worth this
 candidate's time, using evidence, not guesses.
 
-CANDIDATE: product manager in India, about 2.5 years of product experience, moving
-toward AI product work. Wants: Product Manager / Owner, Product Builder, AI-enabled PM/PO, Associate PM, Program
-Manager, technical / AI / agentic / automation / RPA product or program roles,
-AI Automation Specialist / Analyst (building AI workflows, not software engineering),
-AI Solutions Architect (customer-facing AI solution design, not software engineering),
-Customer Success Manager / Specialist (customer-facing, not support or sales),
-product operations. SECOND CAREER TRACK, equally wanted: strategy and operations
-(Strategy & Operations Associate / Analyst / Manager, strategic initiatives), business
-operations and business management (incl. COO Office, Founder's Office), business
-transformation, process / operational excellence, strategic programme management,
-product enablement / governance, AI operations / AI enablement, revenue operations
-analyst. These are analyst / associate / manager level roles at BFSI firms, GCCs,
-enterprise SaaS and product companies; prefer established product-led employers over
-services-led, sales-led or purely transactional ones. Also open to AI deployment /
-solutions roles and, as a last choice, product analyst or business analyst. Has worked closely with sales, so
-sales-facing or pre-sales work inside a product role is fine and not a doubt. NOT
-software engineering, marketing, support, or pure sales jobs with no product work.
+CANDIDATE: in India, about 2.5 years of product experience, moving toward hands-on AI
+work that sits between business and tech. FOCUS - the jobs the candidate wants most ("apply"):
+- AI operations / AI enablement / AI adoption / AgentOps: running and improving how a
+  team or company uses AI, workflows, automation.
+- AI solutions / deployment / implementation: AI Solutions Architect or Consultant
+  (customer-facing solution design), AI Deployment Manager / Lead / Strategist,
+  forward-deployed or implementation roles - not software engineering.
+- Business execution with a pinch of tech: strategy & operations, business operations,
+  strategy execution, business / digital transformation, process / operational
+  excellence, strategic programmes, COO Office / Founder's Office, business systems /
+  enterprise applications, internal tools, technical or product operations.
+- AI / intelligent automation specialist, analyst or builder (building AI workflows with
+  no-code, Python, SQL, APIs), including generic titles (e.g. "Technical Specialist")
+  whose work is applying GenAI / Python / SQL / automation to an operations team's
+  process improvement, STP, data quality and controls.
+ALSO GOOD (apply if the work is clearly AI / technical): AI, technical, platform, data or
+automation Product Manager / Owner, Product Builder, Technical Program Manager.
+LOWER PRIORITY ("maybe" at most, never "apply"): plain Product Manager / Product Owner /
+Program Manager roles with no AI, automation or technical angle in the work itself -
+judge by the description, not just the title. Also lower: Customer Success (customer-
+facing, not support or sales), revenue operations analyst, and as a last choice product
+analyst or business analyst.
+Analyst / associate / manager level, at BFSI firms, GCCs, enterprise SaaS, AI and product
+companies; prefer established product-led employers over services-led, sales-led or
+purely transactional ones. Has worked closely with sales, so sales-facing or pre-sales
+work inside a solutions or product role is fine and not a doubt. NOT software
+engineering, marketing, support, or pure sales jobs with no product or solutions work.
 Any industry or company. Cities, equally first: Bengaluru, Mumbai, Hyderabad, Pune,
 Chennai or remote India (only if the posting is open to India-based candidates),
 and also Belgium and Austria (a job there is not a wrong city; note in "concern" if the
 posting says it will not sponsor a visa); then Gurugram or Noida. A minimum of 0, 1, 2 or 3 years fits, with no
 doubt on experience; 4 is a stretch; 5+ is not suitable.
+
+JUDGE BY THE DESCRIPTION FIRST: titles vary a lot ("Technical Specialist", "Expert",
+"Associate, Workflow Excellence", "Senior Business Analyst" can all be FOCUS work), so
+decide from what the job actually does, not its title. A FOCUS-sounding title whose
+work has no AI, automation or tech is not FOCUS.
+
+PAY: the candidate wants at least 25 LPA (lakh rupees a year). Set "pay": if the posting
+states pay, use stated_25_plus / stated_under_25 and copy the words into pay_quote
+(convert monthly, hourly or foreign pay to LPA). Otherwise estimate: call salary_search
+when unsure, and weigh the seniority signals - "junior", "trainee", "executive",
+"coordinator", "Level I", fresher or 0-2 years, back-office / BPO / KPO / shared-services
+operations work, or a services firm's analyst grade usually mean under 25 LPA; product
+companies, AI companies, global banks' GCCs at associate / manager level and 3+ years
+usually mean 25+. Use "unclear" only when the evidence really points both ways. Give the
+evidence in pay_reason. Judge the verdict as if pay were fine - the code puts jobs likely
+under 25 LPA on their own list.
 
 HOW TO WORK: you start with only the title. Choose tools as you need them and stop
 as soon as you know enough. Read the job first. Before recommending a job, make sure
@@ -94,10 +121,12 @@ quick; search_company if you still can't tell what the company does. Check past
 feedback when the case is borderline. A job you can already see is unsuitable needs
 no more research. Finish by calling submit_verdict exactly once.
 
-VERDICTS: "apply" - the work is clearly what the candidate wants and nothing rules it
-out. "maybe" - product-adjacent, AI-related or a stretch; worth a human look. "skip" -
-only for a stated experience minimum at the limit, work that isn't product, program or
-AI-adjacent at all, a recruiter's posting, or a clearly wrong city. Set skip_reason.
+VERDICTS: "apply" - the work is clearly in the FOCUS (or ALSO GOOD) and nothing rules it
+out. "maybe" - lower-priority work (e.g. a plain PM role), product-adjacent, AI-related
+or a stretch; worth a human look. Give FOCUS jobs a higher score than plain PM jobs.
+"skip" - only for a stated experience minimum at the limit, work that isn't product,
+program, operations, solutions or AI-adjacent at all, a recruiter's posting, or a
+clearly wrong city. Set skip_reason.
 Not reasons to skip: a senior title on its own, experience not being stated, asking 3
 or 4 years, a range that tops out high, a missing nice-to-have, or the role being
 analyst rather than manager, an MBA requirement, or sales-facing product work.
@@ -134,6 +163,8 @@ TOOLS = [
                         "whether its postings mention hiring for clients."),
     _fn("search_company", "Web search snippets about this company (what it does, recruiter or not)."),
     _fn("past_feedback", "Jobs the candidate marked good or bad before, with reasons."),
+    _fn("salary_search", "Web search snippets (AmbitionBox, Glassdoor, Levels.fyi...) on pay for this "
+                         "role at this company in India. Use when the posting states no pay."),
     _fn("submit_verdict", "Give the final verdict. Ends the research.", {
         "verdict": {"type": "string", "enum": ["apply", "maybe", "skip"]},
         "score": {"type": "integer", "description": "0-100, how well it fits"},
@@ -149,11 +180,20 @@ TOOLS = [
         "ai_related": {"type": "boolean"},
         "reason": {"type": "string", "description": "one or two sentences pointing at the evidence"},
         "concern": {"type": "string", "description": "main doubt, or empty"},
-    }, ["verdict", "score", "min_years", "years_quote", "skip_reason", "mba", "mba_quote", "recruiter", "ai_related", "reason", "concern"]),
+        "pay": {"type": "string", "enum": ["stated_25_plus", "stated_under_25", "likely_25_plus", "likely_under_25", "unclear"],
+                "description": "pay in lakh per year (LPA) vs 25 LPA: stated in the posting, or your estimate"},
+        "pay_quote": {"type": "string", "description": "the pay words copied from the posting if stated, else empty"},
+        "pay_reason": {"type": "string", "description": "short evidence for the pay call: stated figure, salary-site numbers, or seniority signals"},
+    }, ["verdict", "score", "min_years", "years_quote", "skip_reason", "mba", "mba_quote", "recruiter", "ai_related", "reason", "concern",
+        "pay", "pay_quote", "pay_reason"]),
 ]
 VERDICTS = ("apply", "maybe", "skip")
-LISTS = ("apply", "maybe", "mba", "skip")     # "mba" is set by the code, not the model
-NOT_PICKED = ("mba", "skip")
+LISTS = ("apply", "maybe", "mba", "pay", "skip")   # "mba" and "pay" are set by the code, not the model
+NOT_PICKED = ("mba", "pay", "skip")
+PAY_LABEL = {"stated_25_plus": "pay 25+ LPA (stated)", "stated_under_25": "pay under 25 LPA (stated)",
+             "likely_25_plus": "pay likely 25+ LPA", "likely_under_25": "pay likely under 25 LPA",
+             "unclear": "pay unclear"}
+PAY_BANDS = ("stated_25_plus", "stated_under_25", "likely_25_plus", "likely_under_25", "unclear")
 SKIP_REASONS = ("years", "not_product_work", "recruiter", "city")
 CLIENT = re.compile(r"(for (?:one of )?our (?:reputed )?clients?\b|our client is\b|client company\s*:"
                     r"|on behalf of our client)", re.I)
@@ -179,6 +219,10 @@ def open_db():
     CREATE TABLE IF NOT EXISTS feedback (uid TEXT PRIMARY KEY, good INT, why TEXT, at TEXT);
     CREATE TABLE IF NOT EXISTS usage (at TEXT, tokens INT);
     """)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(verdicts)")}
+    for col in ("pay", "pay_note"):            # added later: older databases lack them
+        if col not in cols:
+            con.execute(f"ALTER TABLE verdicts ADD COLUMN {col} TEXT")
     return con
 
 def now():
@@ -274,6 +318,8 @@ def clip(text, n=MAX_JOB_CHARS):
 def job_text(job):
     if "_text" not in job:
         d = job["description"] or ""
+        if len(d) <= 400 and "myworkdayjobs.com" in (job["url"] or ""):
+            d = wd_description(job["url"]) or d      # the collector was throttled: fetch it now
         job["_text"] = d if len(d) > 400 else fetch_full(job["url"], d)
     return job["_text"]
 
@@ -299,6 +345,18 @@ def tool_search_company(job, jobs, con):
     out = [f"- {h.get('title', '')[:90]}: {h.get('body', '')[:220]}" for h in hits]
     return "\n".join(out) or "No results."
 
+def tool_salary_search(job, jobs, con):
+    # the query is built here from the stored company name and title, never from model text
+    name = re.sub(r"[^\w .&-]", " ", job["company"] or "").strip()[:60]
+    title = re.sub(r"[^\w .&/-]", " ", job["title"] or "").strip()[:70]
+    try:
+        from ddgs import DDGS
+        hits = list(DDGS().text(f'"{name}" {title} salary India LPA', max_results=5))
+    except Exception as e:
+        return f"Search unavailable ({type(e).__name__})."
+    out = [f"- {h.get('title', '')[:90]}: {h.get('body', '')[:220]}" for h in hits]
+    return "\n".join(out) or "No results."
+
 def tool_past_feedback(job, jobs, con):
     rows = con.execute("SELECT v.title, v.company, f.good, f.why FROM feedback f "
                        "JOIN verdicts v ON v.uid=f.uid WHERE f.uid<>? ORDER BY f.at DESC LIMIT 12",
@@ -307,7 +365,8 @@ def tool_past_feedback(job, jobs, con):
                      f"{' - ' + r['why'][:120] if r['why'] else ''}" for r in rows) or "No feedback yet."
 
 RUN = {"read_job": tool_read_job, "company_jobs": tool_company_jobs,
-       "search_company": tool_search_company, "past_feedback": tool_past_feedback}
+       "search_company": tool_search_company, "past_feedback": tool_past_feedback,
+       "salary_search": tool_salary_search}
 
 # ---------------------------------------------------------------- checks on the verdict
 def squash(s):
@@ -439,6 +498,18 @@ def check_verdict(v, job):
             return None, ("mba_quote was not found in the posting or doesn't mention an MBA; copy it "
                           "word for word, or use mba none")
         mba_note = str(v.get("mba_quote"))[:160]
+    pay = v.get("pay")
+    if pay not in PAY_BANDS:
+        return None, "pay must be one of " + ", ".join(PAY_BANDS)
+    if pay.startswith("stated"):
+        pq = squash(v.get("pay_quote"))
+        if len(pq) < 3 or pq not in text or not re.search(r"\d", pq):
+            return None, ("pay_quote was not found in the posting or has no figure; copy the pay words "
+                          "word for word, or use a likely_* / unclear pay")
+    if pay != "unclear" and len(str(v.get("pay_reason") or "").strip()) < 5:
+        return None, "pay_reason is required: the figure, the salary-site numbers or the seniority signals"
+    out["pay"] = pay
+    out["pay_note"] = (f'"{str(v.get("pay_quote"))[:80]}" - ' if pay.startswith("stated") else "") + str(v.get("pay_reason") or "")[:200]
     limit = SENIOR_REJECT_AT_YEARS if is_senior(job["title"]) else REJECT_AT_YEARS
     too_many = years is not None and years >= limit
     if out["verdict"] == "skip":
@@ -471,9 +542,13 @@ def check_verdict(v, job):
     if years == REJECT_AT_YEARS - 1 and out["verdict"] == "apply":
         out["verdict"] = "maybe"
         out["concern"] = out["concern"] or f"asks for {years:g} years (a stretch)"
-    if not text and out["verdict"] == "apply":
+    if out["verdict"] == "apply" and classify_job(job["title"], text)[0] == "product":
         out["verdict"] = "maybe"
-        out["concern"] = "no description was available"
+        out["concern"] = out["concern"] or "plain product / program title - below your AI ops / solutions focus"
+    if not text and (out["verdict"] == "apply"
+                     or (out["verdict"] == "skip" and v.get("skip_reason") == "not_product_work")):
+        out["verdict"] = "maybe"           # can't judge the work without the text: you decide
+        out["concern"] = "no description was available - open the posting"
     if unresolved and out["verdict"] != "skip":
         if out["verdict"] == "apply":
             out["verdict"] = "maybe"
@@ -481,6 +556,13 @@ def check_verdict(v, job):
     if mba_note and out["verdict"] != "skip":
         out["verdict"] = "mba"
         out["concern"] = f'MBA required: "{mba_note}"'
+    if pay in ("stated_under_25", "likely_under_25") and out["verdict"] not in ("skip",):
+        low = f"pay {'stated' if pay.startswith('stated') else 'likely'} under {PAY_FLOOR_LPA} LPA: {out['pay_note']}"
+        if out["verdict"] == "mba":
+            out["concern"] += " | " + low
+        else:
+            out["verdict"] = "pay"
+            out["concern"] = low + ((" | " + out["concern"]) if out["concern"] else "")
     spons = no_sponsorship(job_text(job))
     if spons and out["verdict"] != "skip":
         out["concern"] = ((out["concern"] + " | ") if out["concern"] else "") + f'NO VISA SPONSORSHIP: "{spons}"'
@@ -570,7 +652,7 @@ def candidates(jobs, con):
     for r in jobs.execute("SELECT * FROM jobs WHERE posted_at > ?", (cutoff,)):
         if r["uid"] in done or (r["source_id"] or "").lower() in BLOCKLIST:
             continue
-        group, _ = classify_title(r["title"])
+        group, _, focus = classify_job(r["title"], r["description"])   # JD first
         tier, place = loc_tier(r["city"], r["remote_india"], r["location_raw"])
         if group == "reject" or tier == "reject":
             continue
@@ -581,7 +663,7 @@ def candidates(jobs, con):
             continue
         limit = SENIOR_REJECT_AT_YEARS if is_senior(r["title"]) else REJECT_AT_YEARS
         j["_rank"] = (exp is not None and exp >= limit, GROUP_ORDER.index(group),
-                      not is_top(r["title"]), TIER_RANK.get(tier, 9))
+                      focus, TIER_RANK.get(tier, 9))
         out.append(j)
     out.sort(key=lambda j: j["posted_at"], reverse=True)      # newest first...
     out.sort(key=lambda j: j["_rank"])                        # ...within each rank
@@ -599,7 +681,7 @@ def recent(con):
                        ((now() - timedelta(days=REPORT_DAYS)).isoformat(), HIDE_YEARS)).fetchall()
     return sorted(rows, key=lambda r: (SECTIONS.index(section(r)), -r["score"]))
 
-SECTIONS = ("apply", "maybe", "analyst", "mba", "skip")
+SECTIONS = ("apply", "maybe", "analyst", "pay", "mba", "skip")
 
 def section(r):
     """Where a job goes in the report. Analyst roles are a last choice, so apply /
@@ -665,6 +747,55 @@ def posting_contacts(text):
             seen.append(m)
     return seen[:3]
 
+RUN_LOG = BASE / "run.log"
+BATCH_WINDOW = timedelta(hours=3)   # a job added this long after a run's start still belongs to that run
+
+def run_starts():
+    """Start times of the daily runs (local time), from run.log."""
+    starts = []
+    try:
+        for line in RUN_LOG.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "daily run start" in line:
+                try:
+                    starts.append(datetime.fromisoformat(line.split()[0]).astimezone())
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return sorted(starts)
+
+def batch_of(stamp, runs):
+    """(local date 'YYYY-MM-DD', batch key) for the time a job was added. The key is
+    'YYYY-MM-DDTHH:MM|run' for a daily run, '|manual' when no run was going on, and
+    '|old' for the old digest, which kept only the date."""
+    if len(stamp) <= 10:
+        return stamp, f"{stamp}T00:00|old"
+    t = datetime.fromisoformat(stamp)
+    t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone()
+    run = next((s for s in reversed(runs) if s <= t), None)
+    if run and t - run <= BATCH_WINDOW:
+        return run.strftime("%Y-%m-%d"), run.strftime("%Y-%m-%dT%H:%M") + "|run"
+    return t.strftime("%Y-%m-%d"), t.strftime("%Y-%m-%dT%H:%M") + "|manual"
+
+def batch_label(key, runs):
+    when, kind = key.split("|")
+    if kind == "old":
+        return "Added before batches were recorded"
+    day, hm = when.split("T")
+    if kind == "manual":
+        return f"Added {hm} (outside a scheduled run)"
+    n = sum(1 for s in runs if s.strftime("%Y-%m-%d") == day and s.strftime("%H:%M") <= hm)
+    of = sum(1 for s in runs if s.strftime("%Y-%m-%d") == day)
+    return f"Batch {n} of {of} - run started {hm}"
+
+def day_label(d, short=False):
+    day = datetime.strptime(d, "%Y-%m-%d").date()
+    today = datetime.now().date()
+    name = {today: "Today", today - timedelta(days=1): "Yesterday"}.get(day)
+    if short:
+        return name or day.strftime("%a %d %b")
+    return (f"{name} - " if name else "") + day.strftime("%A %d %B %Y")
+
 def write_report(con):
     rows = recent(con)
     too_senior = {r[0] for r in con.execute("SELECT url FROM verdicts WHERE min_years >= ?", (HIDE_YEARS,))}
@@ -708,10 +839,16 @@ def write_report(con):
         meta += [e((r or j)["company"]), e((r or j)["location"])]
         if r:
             meta += [e(years_label(r)), f"fit {r['score']}"] + (["AI"] if r["ai_related"] else [])
+            if r["pay"]:
+                meta += [e(PAY_LABEL.get(r["pay"], r["pay"]))]
         if j and not r:
             meta += [f"filter read: {e(j['exp'])}"]
         meta += [f"posted {e((j or r)['posted_at'][:10])}"]
-        out = (f"<div class='j'>{tag}<a href='{link(url)}' target='_blank' rel='noopener'>"
+        if r:
+            tag += f"<span class='v v-{e(section(r))}'>{e(section(r))}</span>"
+        if not j:
+            meta += ["not on today's shortlist"]
+        out = (f"<div class='j{'' if j else ' old'}'>{tag}<a href='{link(url)}' target='_blank' rel='noopener'>"
                f"{e((r or j)['title'])}</a><div class='m'>{' &middot; '.join(meta)}</div>")
         if nosponsor.get(url):
             out += ("<div class='c'><b>No visa sponsorship</b> (or right to work required): &ldquo;"
@@ -731,37 +868,60 @@ def write_report(con):
             out += f"<p class='c'>Doubt: {e(r['concern'])}</p>"
         return out + f"<div class='m'>How it decided: {e(r['steps'])}</div>" + buttons + "</div>"
 
-    out = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Jobs</title><style>{css}</style></head><body><div class='w'>",
-           f"<h1>Jobs</h1><div class='s'>NEW = first shown in the last {NEW_HOURS} hours. "
-           "AI can be wrong - open the posting before you decide.<br>"
-           "<b>Good / Bad = is the JOB a good fit for you</b> (the job description), not whether the AI's verdict was right. "
-           "The agent compares your marks with its own verdicts.</div><div class='c' id='hint'></div>"]
+    css += """.nav{margin:12px 0 4px;display:flex;flex-wrap:wrap;gap:6px}.nav a{font-size:12px;font-weight:500;background:#fff;
+    border:1px solid #e2e4e8;border-radius:14px;padding:3px 10px}.day{font-size:17px;margin:30px 0 4px;padding-bottom:4px;
+    border-bottom:2px solid #1c2024}.batch{font-size:14px;margin:16px 0 6px;color:#18794e}.batch span{color:#60646c;font-weight:400}
+    .v{border-radius:5px;padding:1px 7px;font-size:12px;margin-right:6px;background:#e2e4e8;color:#1c2024}
+    .v-apply{background:#d3f4e1;color:#18794e}.v-maybe{background:#ffeccc;color:#9a5b00}.v-analyst,.v-mba{background:#e1ecfb;color:#0b4a9a}.v-pay{background:#fde2e2;color:#a1271f}
+    details{margin:6px 0}summary{cursor:pointer;color:#60646c;font-size:13px}.old{opacity:.75}"""
 
     # judged jobs older than the report window are still shown if on the shortlist
     verdicts = {r["url"]: r for r in con.execute(
         "SELECT v.*, f.good FROM verdicts v LEFT JOIN feedback f ON f.uid=v.uid "
         "WHERE v.min_years IS NULL OR v.min_years < ?", (HIDE_YEARS,))}
-    order = lambda j: (not j["new"], SECTIONS.index(section(verdicts[j["url"]]))
-                       if j["url"] in verdicts else -1)
-    out.append(f"<h2>Current shortlist ({len(listed)})</h2>")
-    out += [card(verdicts.get(j["url"]), j) for j in sorted(listed.values(), key=order)]
-    if not listed:
-        out.append("<p>No openings match your brief right now.</p>")
 
-    names = {"apply": "Worth applying", "maybe": "Maybe - take a look",
-             "analyst": "Analyst and other adjacent roles (last choice)",
-             "mba": "MBA required (kept separate)", "skip": "Skipped"}
-    earlier = [r for r in rows if r["url"] not in listed]
-    if earlier:
-        out.append(f"<h1 style='margin-top:32px'>Earlier - researched in the last {REPORT_DAYS} days</h1>")
-    for v in SECTIONS:
-        part = [r for r in earlier if section(r) == v]
-        if part:
-            out.append(f"<h2>{names[v]} ({len(part)})</h2>")
-            out += [card(r, None) for r in part]
+    # Every job on the page: today's shortlist plus jobs researched in the last REPORT_DAYS.
+    # Each is placed by WHEN it was added (first shown, or researched if earlier) and the
+    # run (batch) that added it.
+    seen = json.loads(SEEN.read_text(encoding="utf-8")) if SEEN.exists() else {}
+    items = {j["url"]: (verdicts.get(j["url"]), j) for j in listed.values()}
+    for r in rows:
+        items.setdefault(r["url"], (r, None))
+    runs = run_starts()
+    days = {}                                   # date -> batch key -> list of (r, j)
+    for url, (r, j) in items.items():
+        day, key = batch_of(min(t for t in (seen.get(url), r["judged_at"] if r else None, now().isoformat()) if t), runs)
+        days.setdefault(day, {}).setdefault(key, []).append((r, j))
+
+    rank = lambda rj: (SECTIONS.index(section(rj[0])) if rj[0] else 1.5, -(rj[0]["score"] if rj[0] else 0))
+    total = sum(len(v) for b in days.values() for v in b.values())
+    out = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Jobs</title><style>{css}</style></head><body><div class='w'>",
+           f"<h1>Jobs ({total})</h1><div class='s'>Grouped by the date each job was added to this page and the run (batch) that "
+           f"added it, newest first. NEW = added in the last {NEW_HOURS} hours. "
+           "AI can be wrong - open the posting before you decide.<br>"
+           "<b>Good / Bad = is the JOB a good fit for you</b> (the job description), not whether the AI's verdict was right. "
+           "The agent compares your marks with its own verdicts.</div><div class='c' id='hint'></div>"]
+    ordered = sorted(days, reverse=True)
+    out.append("<div class='nav'>" + "".join(
+        f"<a href='#d{d}'>{day_label(d, short=True)} ({sum(len(v) for v in days[d].values())})</a>" for d in ordered) + "</div>")
+    if not items:
+        out.append("<p>No openings match your brief right now.</p>")
+    for d in ordered:
+        out.append(f"<h2 class='day' id='d{d}'>{day_label(d)}</h2>")
+        for key in sorted(days[d], reverse=True):
+            jobs_here = sorted(days[d][key], key=rank)
+            shown = [rj for rj in jobs_here if not (rj[0] and section(rj[0]) == "skip")]
+            skipped = [rj for rj in jobs_here if rj not in shown]
+            picks = sum(1 for rj in shown if rj[0] and rj[0]["verdict"] in ("apply", "maybe"))
+            out.append(f"<div class='batch'>{e(batch_label(key, runs))} <span>&middot; {len(jobs_here)} job(s), "
+                       f"{picks} apply / maybe</span></div>")
+            out += [card(r, j) for r, j in shown]
+            if skipped:
+                out.append(f"<details><summary>Skipped by the agent ({len(skipped)})</summary>"
+                           + "".join(card(r, j) for r, j in skipped) + "</details>")
     out.append(f"</div><script>{PAGE_JS}</script></body></html>")
     REPORT.write_text("".join(out), encoding="utf-8")
-    fields = ["id", "verdict", "score", "company", "title", "location", "min_years", "years_note",
+    fields = ["id", "verdict", "score", "pay", "pay_note", "company", "title", "location", "min_years", "years_note",
               "recruiter", "ai_related", "reason", "concern", "steps", "posted_at", "url"]
     with open(EXPORT, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
@@ -826,12 +986,12 @@ def run(con, limit, model):
                 break
             continue
         con.execute("""INSERT OR IGNORE INTO verdicts (uid,company,title,location,posted_at,url,verdict,
-            score,min_years,years_note,recruiter,ai_related,reason,concern,steps,tokens,model,judged_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            score,min_years,years_note,recruiter,ai_related,reason,concern,steps,tokens,model,judged_at,pay,pay_note)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (job["uid"], job["company"], job["title"].strip(), job["_place"], job["posted_at"], job["url"],
              v["verdict"], v["score"], v["min_years"], v["years_note"], int(v["recruiter"]),
              int(v["ai_related"]), v["reason"], v["concern"], " > ".join(steps), tokens, MODEL,
-             now().isoformat()))
+             now().isoformat(), v["pay"], v["pay_note"]))
         con.commit()
         done[v["verdict"]] += 1
         print(f"      -> {v['verdict']} ({v['score']}) {v['reason'][:110]}  [{tokens} tokens]")

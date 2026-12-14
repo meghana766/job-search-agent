@@ -61,7 +61,7 @@ def main():
                 if cutoff and not (j["posted_at"] and j["posted_at"] > cutoff):
                     continue
                 group, _ = classify_title(j["title"])
-                if group in ("core", "adjacent"):      # real product-type titles
+                if group in ("core", "product", "adjacent"):   # real product-type titles
                     product += 1
                     if len(examples) < 3:
                         examples.append(j["title"])
