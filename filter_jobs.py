@@ -207,7 +207,8 @@ STRAT_ROLE = re.compile(r"""
   | revenue\s+operations\s+(?:analyst|associate|manager)
 """, re.I | re.X)
 STRAT_NOT = re.compile(r'\b(hr|human\s+resources|facilit\w*|warehouse|supply\s+chain|logistics|customer\s+support'
-                       r'|call\s+cent\w+|kyc|aml|payroll|sales|recruit\w*|marketing|admin\w*)\b', re.I)
+                       r'|call\s+cent\w+|kyc|aml|payroll|sales|recruit\w*|marketing|admin\w*'
+                       r'|credit|underwrit\w*|lending|loans?|collections?|fraud|actuar\w*|treasury)\b', re.I)
 
 def is_strat_target(title):
     t = title or ""
@@ -499,7 +500,7 @@ def classify_title(title):
 
 # ----- experience parsing ---------------------------------------------------
 EXP_PATTERNS = [
-    re.compile(r'(\d{1,2})\s*(?:\+|plus)?\s*(?:-|to|–|—)\s*(\d{1,2})\s*\+?\s*years?', re.I),   # 2-5 years
+    re.compile(r'(\d{1,2})\s*(?:years?|yrs?)?\s*(?:\+|plus)?\s*(?:-|to|\u2013|\u2014)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b', re.I),   # 2-5 years
     re.compile(r'(?:minimum|min\.?|at[-\s]least|>=|over)\s*(\d{1,2})\s*\+?\s*years?', re.I),
     re.compile(r'(\d{1,2})\s*\+\s*years?', re.I),                                               # 3+ years
     re.compile(r'(\d{1,2})\s*years?\s+(?:of\s+)?(?:relevant\s+|total\s+|professional\s+)?experience', re.I),
@@ -606,7 +607,9 @@ def main():
         if ltier == "reject":
             counts["reject"] += 1
             continue
-        exp_min = parse_exp(r["description"])
+        # years in the title ("(8-12 years)", "7+ Years") count too: Workday jobs often have no description
+        yrs = [y for y in (parse_exp(r["description"]), parse_exp(r["title"])) if y is not None]
+        exp_min = max(yrs) if yrs else None
         verdict, exp_label = decide_exp(exp_min, is_senior(r["title"]))
         if verdict == "reject":
             counts["reject"] += 1

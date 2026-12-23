@@ -11,7 +11,7 @@ No API key, no login, no LLM. Pure data collection.
 Run:  python collect.py
 """
 
-import csv, json, sqlite3, re, html, socket, sys, threading, time
+import csv, json, random, sqlite3, re, html, socket, sys, threading, time
 import urllib.request, urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
@@ -54,6 +54,8 @@ OUTAGE_CHECK_EVERY = 20      # seconds between checks while waiting
 # single site gets hit hard.
 PER_ATS     = 3
 BOARD_PAUSE = 0.6            # seconds a worker rests after each board
+WORKDAY_WORKERS = 3
+COLLECT_MAX_MIN = 60         # stop starting new boards after this; the rest are tried next run
 NET_HOSTS = [("boards-api.greenhouse.io", 443), ("api.lever.co", 443)]
 
 # India cities we care about (brief). Chennai is listed but not a target city.
@@ -563,12 +565,28 @@ def wd_age_days(text):
     m = re.search(r"(\d+)\+?\s*days? ago", t)
     return int(m.group(1)) if m else None
 
+# Workday sits behind Cloudflare. Its 429 on job-detail calls is usually not a
+# rate limit but a bot check ("Cf-Mitigated: challenge", an HTML page asking for
+# JavaScript). Sleeping and retrying does not clear it, and the check is not
+# bypassed here: a challenged host is simply left alone for a while and its
+# descriptions are tried again in a later run.
+WD_CHALLENGE_PAUSE = 20 * 60          # seconds to leave a challenged host alone
+_wd_challenged = {}                   # host -> time.time() when challenged
+
+def is_challenge(e):
+    return e.code == 429 and (e.headers.get("Cf-Mitigated") or "").lower() == "challenge"
+
 def wd_detail(base, tenant, site, path):
-    """The job's own record, or None (Workday answers 429 when asked too fast)."""
-    for wait in (4, 12, None):            # back off: Workday throttles bursts of detail calls
+    """The job's own record, or None (None also when Cloudflare challenges us)."""
+    if time.time() - _wd_challenged.get(base, 0) < WD_CHALLENGE_PAUSE:
+        return None
+    for wait in (4, None):                # a plain rate limit (no challenge) gets one short retry
         try:
             return json.loads(get(f"{base}/wday/cxs/{tenant}/{site}{path}")).get("jobPostingInfo") or {}
         except urllib.error.HTTPError as e:
+            if is_challenge(e):
+                _wd_challenged[base] = time.time()
+                return None
             if e.code != 429 or wait is None:
                 return None
             time.sleep(wait)
@@ -610,8 +628,8 @@ def _workday_term(company, ident, term):
                                              "searchText": term}))
                 break
             except urllib.error.HTTPError as e:
-                if e.code != 429 or wait == 90:
-                    raise
+                if e.code != 429 or wait == 90 or is_challenge(e):
+                    raise                         # a bot check does not clear by waiting
         posts = data.get("jobPostings") or []
         if offset == 0:
             total = data.get("total") or 0      # Workday reports it on the first page only
@@ -660,6 +678,22 @@ def _workday_term(company, ident, term):
 ORA_DETAIL_DAYS = 3
 ORA_PAGE, ORA_MAX_PAGES, ORA_STOP_DAYS = 25, 24, 14
 
+def ora_detail(api, site, rid):
+    """A requisition's full record, or None. One retry: a single failed call used to
+    leave the job with only its one-line summary, so the filter judged it by title."""
+    for attempt in (1, 2):
+        try:
+            return json.loads(get(f'{api}/recruitingCEJobRequisitionDetails?onlyData=true'
+                                  f'&finder=ById;Id="{rid}",siteNumber={site}'))["items"][0]
+        except Exception:
+            if attempt == 1:
+                time.sleep(2)
+    return None
+
+def ora_text(d):
+    return plain(" ".join(d.get(k) or "" for k in (
+        "ExternalDescriptionStr", "ExternalResponsibilitiesStr", "ExternalQualificationsStr")))
+
 def oracle(company, ident):
     host, site = ident.split("/", 1)
     api = f"https://{host}/hcmRestApi/resources/latest"
@@ -685,14 +719,10 @@ def oracle(company, ident):
             rid = str(r.get("Id"))
             desc = plain(r.get("ShortDescriptionStr") or "")
             if posted and (now - posted).days <= ORA_DETAIL_DAYS:
-                try:
-                    d = json.loads(get(f'{api}/recruitingCEJobRequisitionDetails?onlyData=true'
-                                       f'&finder=ById;Id="{rid}",siteNumber={site}'))["items"][0]
-                    desc = plain(" ".join(d.get(k) or "" for k in (
-                        "ExternalDescriptionStr", "ExternalResponsibilitiesStr", "ExternalQualificationsStr"))) or desc
+                d = ora_detail(api, site, rid)
+                if d:
+                    desc = ora_text(d) or desc
                     posted = to_utc(d.get("ExternalPostedStartDate")) or posted
-                except Exception:
-                    pass
                 time.sleep(0.3)
             out.append(dict(
                 company=company, ats="oracle", source_id=ident, job_id=rid,
@@ -779,26 +809,45 @@ def eightfold(company, ident):
     from filter_jobs import classify_title
     host, domain = ident.split("/", 1)
     base = f"https://{host}/api"
-    jobs, start = {}, 0
+    jobs, start, legacy = {}, 0, True
     for _ in range(EF_MAX_PAGES):
-        data = json.loads(get(f"{base}/apply/v2/jobs?domain={domain}&location=India&start={start}"
-                              f"&num={EF_PAGE}&sort_by=timestamp"))
+        # Some tenants (Vodafone) close the older apply/v2 feed: HTTP 403 "Not authorized
+        # for PCSX". Those are read from /api/pcsx/search, which lists the same jobs.
+        try:
+            if legacy:
+                data = json.loads(get(f"{base}/apply/v2/jobs?domain={domain}&location=India&start={start}"
+                                      f"&num={EF_PAGE}&sort_by=timestamp"))
+            else:
+                data = (json.loads(get(f"{base}/pcsx/search?domain={domain}&query=&location=India"
+                                       f"&start={start}&sort_by=timestamp")).get("data") or {})
+        except urllib.error.HTTPError as e:
+            if legacy and start == 0 and e.code == 403:
+                legacy = False
+                continue
+            raise
         pos = data.get("positions") or []
         for p in pos:
+            if not legacy:                      # same field names the rest of this adapter reads
+                p.setdefault("t_create", p.get("postedTs") or p.get("creationTs"))
+                rel = p.get("positionUrl") or ""
+                p.setdefault("canonicalPositionUrl", f"https://{host}{rel}" if rel.startswith("/") else rel)
+                p.setdefault("work_location_option", p.get("workLocationOption"))
             jobs[str(p.get("id"))] = p
         start += len(pos)
         if not pos or start >= int(data.get("count") or 0):
             break
         time.sleep(0.3)
     out = []
-    keep = []
+    keep, rest = [], []
     for jid, p in jobs.items():
         text = "; ".join(p.get("locations") or [p.get("location", "")]) if isinstance(p.get("locations"), list) \
             else str(p.get("location", ""))
         is_in, city, rem = india_info(text + " " + str(p.get("location", "")))
-        if is_in and classify_title(p.get("name", ""))[0] != "reject":
-            keep.append((jid, p, text, city, rem))
-    for jid, p, text, city, rem in keep[:EF_MAX_DETAIL]:
+        if is_in:
+            # titles that fit come first; the others still get their text read (up to the cap)
+            # because the filter judges by description first and a title can hide the work.
+            (keep if classify_title(p.get("name", ""))[0] != "reject" else rest).append((jid, p, text, city, rem))
+    for jid, p, text, city, rem in (keep + rest)[:EF_MAX_DETAIL]:
         secs = lambda v: to_utc(int(v) * 1000) if str(v).isdigit() else None   # feed gives epoch seconds
         posted, desc = secs(p.get("t_create")), ""
         try:
@@ -1047,6 +1096,8 @@ class Fetcher:
     the same gate; still down after OUTAGE_WAIT_MIN -> the rest are skipped."""
     def __init__(self):
         self.gate, self.stopped, self.pauses = threading.Lock(), False, 0
+        self.deadline = time.time() + COLLECT_MAX_MIN * 60
+        self.timed_out = 0
 
     def back_online(self, name):
         with self.gate:
@@ -1069,6 +1120,9 @@ class Fetcher:
         """Return (status, jobs). status: ok / fail / skipped."""
         for attempt in (1, 2, 3):
             if self.stopped:
+                return "skipped", None
+            if time.time() > self.deadline:
+                self.timed_out += 1
                 return "skipped", None
             try:
                 jobs = ADAPTERS[ats](name, ident)
@@ -1100,6 +1154,56 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 """
 
+BACKFILL_MAX_JOBS, BACKFILL_MAX_MIN, BACKFILL_DAYS = 250, 15, 7
+
+def backfill_oracle(con):
+    """Oracle jobs whose detail call failed at collection keep only a one-line summary.
+    Fetch the full text now so the filter and the agent do not judge them by title."""
+    rows = con.execute(
+        "SELECT uid, source_id, job_id FROM jobs WHERE ats='oracle' AND length(coalesce(description,''))<300 "
+        "AND posted_at > ? ORDER BY posted_at DESC LIMIT 150",
+        ((datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)).isoformat(),)).fetchall()
+    filled = 0
+    for uid, ident, rid in rows:
+        host, site = ident.split("/", 1)
+        d = ora_detail(f"https://{host}/hcmRestApi/resources/latest", site, rid)
+        text = ora_text(d) if d else ""
+        if len(text) >= 300:
+            con.execute("UPDATE jobs SET description=? WHERE uid=?", (text, uid))
+            con.commit()
+            filled += 1
+        time.sleep(0.3)
+    if rows:
+        print(f"[ok]  Oracle descriptions filled later: {filled} of {len(rows)} missing")
+
+def backfill_workday(con):
+    """Workday often throttles the first description fetch (429). Retry it later
+    for recent jobs still without text, newest first, so the description-first
+    filter can see jobs whose title alone looks unrelated."""
+    rows = con.execute(
+        "SELECT uid, url FROM jobs WHERE ats='workday' AND length(coalesce(description,''))<300 "
+        "AND posted_at > ? ORDER BY posted_at DESC LIMIT ?",
+        ((datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)).isoformat(), BACKFILL_MAX_JOBS)).fetchall()
+    if not rows:
+        return
+    stop_at, filled, strikes = time.time() + BACKFILL_MAX_MIN * 60, 0, {}
+    for uid, url in rows:
+        if time.time() > stop_at:
+            break
+        host = (re.match(r"https://([\w-]+)\.", url or "") or [None, ""])[1]
+        if strikes.get(host, 0) >= 2:                 # this company is throttling us: next run
+            continue
+        text = wd_description(url)
+        if len(text) >= 300:
+            con.execute("UPDATE jobs SET description=? WHERE uid=?", (text, uid))
+            con.commit()
+            filled += 1
+            strikes[host] = 0
+        else:
+            strikes[host] = strikes.get(host, 0) + 1
+        time.sleep(1.0)
+    print(f"[ok]  Workday descriptions filled later: {filled} of {len(rows)} missing")
+
 def main():
     days = LAST_DAYS
     if "--days" in sys.argv:
@@ -1125,12 +1229,14 @@ def main():
             print(f"[skip] {name}: unknown ats '{ats}'")
             continue
         todo.append((name, ats, ident))
-    print(f"Collecting India jobs posted in the last {days} day(s) from {len(todo)} boards...\n")
+    random.shuffle(todo)                      # if time runs out, a different set is skipped each run
+    print(f"Collecting India jobs posted in the last {days} day(s) from {len(todo)} boards "
+          f"(stops starting new boards after {COLLECT_MAX_MIN} min)...\n")
 
     # Boards are fetched in parallel; everything touching jobs.db stays on this
     # thread, one board at a time.
     fetcher = Fetcher()
-    pools = {a: ThreadPoolExecutor(2 if a == "workday" else PER_ATS) for a in ADAPTERS}   # Workday is touchy
+    pools = {a: ThreadPoolExecutor(WORKDAY_WORKERS if a == "workday" else PER_ATS) for a in ADAPTERS}   # Workday is touchy
     futures = {pools[x[1]].submit(fetcher.fetch, *x): x for x in todo}
     for fut in as_completed(list(futures)):
         name, ats, ident = futures.pop(fut)   # pop: frees the board's data afterwards
@@ -1188,6 +1294,10 @@ def main():
               f"recent={len(recent):<4} new={new}{extra}")
     for p in pools.values():
         p.shutdown()
+    if fetcher.timed_out:
+        print(f"[time] {fetcher.timed_out} board(s) not reached in {COLLECT_MAX_MIN} min - tried again next run")
+    backfill_oracle(con)
+    backfill_workday(con)
 
     # export the current last-3-day India table for easy viewing
     cur.execute(

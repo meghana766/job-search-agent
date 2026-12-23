@@ -642,11 +642,29 @@ def research(job, model, jobs, con, verbose=True):
     raise AgentError("no valid verdict within the step limit")
 
 # ---------------------------------------------------------------- candidates
+def requeue_filled(jobs, con):
+    """A maybe / skip that was given only because the description was missing is judged
+    again once the collector has filled the description in later (Workday / Oracle backfill).
+    Verdicts you marked good or bad are kept."""
+    n = 0
+    for v in con.execute("SELECT uid FROM verdicts WHERE verdict IN ('maybe','skip') AND "
+                         "(lower(coalesce(concern,'') || ' ' || coalesce(reason,'')) LIKE '%no description%' "
+                         "OR lower(coalesce(concern,'') || ' ' || coalesce(reason,'')) LIKE '%description was%') "
+                         "AND uid NOT IN (SELECT uid FROM feedback)").fetchall():
+        r = jobs.execute("SELECT length(coalesce(description,'')) FROM jobs WHERE uid=?", (v["uid"],)).fetchone()
+        if r and r[0] > 400:
+            con.execute("DELETE FROM verdicts WHERE uid=?", (v["uid"],))
+            n += 1
+    if n:
+        con.commit()
+        print(f"[requeue] {n} verdict(s) given without a description will be judged again")
+
 def candidates(jobs, con):
     """Jobs worth researching, best first. Titles and cities are screened by
     filter_jobs; the agent reads the experience requirement itself, so jobs the
     simple parser thinks ask too much just go to the back of the queue."""
     cutoff = (now() - timedelta(days=LOOK_BACK_DAYS)).isoformat()
+    requeue_filled(jobs, con)
     done = {r["uid"] for r in con.execute("SELECT uid FROM verdicts")}
     out = []
     for r in jobs.execute("SELECT * FROM jobs WHERE posted_at > ?", (cutoff,)):
@@ -658,7 +676,8 @@ def candidates(jobs, con):
             continue
         j = dict(r)
         j["_place"] = place
-        exp = parse_exp(r["description"])
+        yrs = [y for y in (parse_exp(r["description"]), parse_exp(r["title"])) if y is not None]
+        exp = max(yrs) if yrs else None          # years in the title count too
         if exp is not None and exp >= HIDE_YEARS:
             continue
         limit = SENIOR_REJECT_AT_YEARS if is_senior(r["title"]) else REJECT_AT_YEARS
