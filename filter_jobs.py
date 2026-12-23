@@ -9,15 +9,16 @@ brief into: core / ai_native / product / adjacent, dropping rejects.
  deployment, business execution / strategy & ops, automation, business systems;
  then technical / digital / platform / AI / automation product and program roles.)
 
-Experience: any job asking 5+ years is rejected. A Senior / Sr / Lead /
-Principal / Staff / Group title is NOT rejected for its title - its
-description is read instead, and it is rejected at 4+ years.
+Experience (experience.py): a job whose REQUIRED minimum is 5+ years is rejected;
+preferred years never reject. A Senior / Sr / Lead / Principal / Staff / Group title
+is not rejected for its title. Each job's assessment is stored in jobs.db (table
+experience) and in experience_decisions.jsonl.
 Writes shortlist.csv and prints the grouped shortlist.
 
 Run:  python filter_jobs.py
 """
 
-import sqlite3, re, sys, csv
+import sqlite3, re, sys, csv, json
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -27,10 +28,12 @@ except Exception:
     pass
 
 from collect import BLOCKLIST      # recruiters / test boards, never shortlisted
+import experience
 
 BASE      = Path(__file__).resolve().parent
 DB        = BASE / "jobs.db"
 EXPORT    = BASE / "shortlist.csv"
+DECISIONS = BASE / "experience_decisions.jsonl"   # why each job passed or failed on experience
 LAST_DAYS = 2
 
 # ----- location rules (from the brief) --------------------------------------
@@ -42,12 +45,14 @@ LOC_REJECT   = {"Kolkata", "Ahmedabad"}                        # not wanted
 LOC_REVIEW   = {"Delhi"}                                       # not listed -> review
 
 # ----- experience rule ------------------------------------------------------
-# Years are read from the job description.
-#   any title            : 5+ years -> rejected; 4 years -> kept, marked "4y (stretch)"
-#   senior-type title    : 4+ years -> rejected (see SOFT_SENIOR below)
-#   no years in the text : kept, marked "exp unstated"
-REJECT_AT_YEARS        = 5
-SENIOR_REJECT_AT_YEARS = 4
+# Years are read from the description AND the title by experience.py.
+#   a REQUIRED minimum of 5+ years -> rejected ("5+", "5-7", "minimum 5 years in X")
+#   4 years -> kept, marked "4y (stretch)"; 3-5 years -> minimum 3 -> kept
+#   "preferred" years never reject; no years -> kept ("exp unknown" if there was no description)
+# The old extra rule (senior-type titles rejected at 4+ years) is gone: 4 years is eligible
+# for every title. SENIOR_REJECT_AT_YEARS stays as a name for old imports.
+REJECT_AT_YEARS        = experience.REJECT_AT_YEARS
+SENIOR_REJECT_AT_YEARS = REJECT_AT_YEARS
 
 # ----- title rules ----------------------------------------------------------
 # Director / VP / Chief / Head of: rejected by title alone.
@@ -498,61 +503,47 @@ def classify_title(title):
         return "reject", "non-product function"
     return "reject", "no title match"
 
-# ----- experience parsing ---------------------------------------------------
-EXP_PATTERNS = [
-    re.compile(r'(\d{1,2})\s*(?:years?|yrs?)?\s*(?:\+|plus)?\s*(?:-|to|\u2013|\u2014)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b', re.I),   # 2-5 years
-    re.compile(r'(?:minimum|min\.?|at[-\s]least|>=|over)\s*(\d{1,2})\s*\+?\s*years?', re.I),
-    re.compile(r'(\d{1,2})\s*\+\s*years?', re.I),                                               # 3+ years
-    re.compile(r'(\d{1,2})\s*years?\s+(?:of\s+)?(?:relevant\s+|total\s+|professional\s+)?experience', re.I),
-]
-
-# company-history lines, e.g. "For over 10 years, we have..." - not a requirement
-HISTORY_BEFORE = re.compile(r'(for\s+over|more\s+than|over\s+the\s+(?:past|last)|founded|history|since'
-                            r'|legacy|been\s+around)[^.]{0,40}$', re.I)
-HISTORY_AFTER  = re.compile(r'^[^.]{0,40}(of\s+(?:history|innovation|serving|trust|excellence)'
-                            r'|in\s+business|old\b)', re.I)
-
+# ----- experience -------------------------------------------------------------
+# All reading of years lives in experience.py (shared with the agent and report).
+# Kept here for the modules that import them from filter_jobs.
 def parse_exp(text):
-    """Return the main years-of-experience requirement, or None if unstated.
-
-    Takes the HIGHEST figure asked for, because descriptions often add smaller
-    sub-requirements: "6+ years of PM, with at least 2 years in growth" -> 6.
-    A range counts as its lower end: "4 to 8 years" -> 4, "2-4 years" -> 2.
-    Company-history lines ("for over 10 years, we...") are ignored."""
-    if not text:
-        return None
-    found, ranges = [], []
-    for m in EXP_PATTERNS[0].finditer(text):                 # ranges first
-        ranges.append((m.start(), m.end()))
-        found.append((m.start(), m.end(), int(m.group(1))))
-    for pat in EXP_PATTERNS[1:]:
-        for m in pat.finditer(text):
-            if any(s <= m.start() < e for s, e in ranges):
-                continue                                     # the top end of a range
-            found.append((m.start(), m.end(), int(m.group(1))))
-    best = None
-    for s, e, n in found:
-        if not 0 < n <= 15:
-            continue
-        if HISTORY_BEFORE.search(text[max(0, s - 60):e]) or HISTORY_AFTER.search(text[e:e + 60]):
-            continue
-        best = n if best is None else max(best, n)
-    return best
+    """Highest REQUIRED minimum years in a text, or None (preferred figures don't count)."""
+    return experience.parse_exp(text)
 
 def decide_exp(exp_min, senior=False):
-    """Return (verdict, label). verdict in pass/reject.
-
-    senior=True for Senior / Sr / Lead / Principal / Staff / Group titles."""
-    tag = " (senior title)" if senior else ""
+    """Return (verdict, label) for a required minimum. verdict in pass/reject.
+    `senior` is kept for old callers: the 4-year senior-title rule is gone (4 years is eligible)."""
     if exp_min is None:
-        return "pass", "exp unstated" + tag
-    if senior and exp_min >= SENIOR_REJECT_AT_YEARS:
-        return "reject", f"{exp_min}y{tag}"
+        return "pass", "exp unstated"
     if exp_min >= REJECT_AT_YEARS:
-        return "reject", f"{exp_min}y"
+        return "reject", f"{exp_min:g}y"
     if exp_min == REJECT_AT_YEARS - 1:
-        return "pass", f"{exp_min}y (stretch)"
-    return "pass", f"{exp_min}y{tag}"
+        return "pass", f"{exp_min:g}y (stretch)"
+    return "pass", f"{exp_min:g}y"
+
+def save_assessments(con, items):
+    """Store each job's structured experience assessment (jobs.db, table experience)
+    and write experience_decisions.jsonl: one line per job, why it passed or failed."""
+    con.execute("""CREATE TABLE IF NOT EXISTS experience (
+        uid TEXT PRIMARY KEY, assessed_at TEXT, version TEXT, status TEXT,
+        mandatory_min REAL, mandatory_max REAL, preferred_min REAL, preferred_max REAL,
+        description_chars INT, confidence REAL, reason TEXT, assessment TEXT)""")
+    now = datetime.now(timezone.utc).isoformat()
+    con.executemany(
+        "INSERT OR REPLACE INTO experience VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        [(uid, now, a["version"], a["experience_status"], a["mandatory_min_years"], a["mandatory_max_years"],
+          a["preferred_min_years"], a["preferred_max_years"], a["description_chars"], a["confidence"],
+          a["reason"], json.dumps(a, ensure_ascii=False)) for uid, a, _ in items])
+    con.commit()
+    with open(DECISIONS, "w", encoding="utf-8") as f:
+        for uid, a, meta in items:
+            f.write(json.dumps({"stage": "filter", "uid": uid, **meta,
+                                "status": a["experience_status"], "mandatory_min_years": a["mandatory_min_years"],
+                                "preferred_min_years": a["preferred_min_years"], "reason": a["reason"],
+                                "confidence": a["confidence"], "evidence": [
+                                    {k: r[k] for k in ("quote", "min_years", "max_years", "requirement", "scope",
+                                                       "domain", "source", "start", "end")}
+                                    for r in a["experience_evidence"]]}, ensure_ascii=False) + "\n")
 
 # ----- location tiering -----------------------------------------------------
 def loc_tier(city, remote_india, location_raw):
@@ -585,8 +576,8 @@ def main():
     rows = con.execute(
         "SELECT * FROM jobs WHERE posted_at > ? ORDER BY posted_at DESC",
         (cutoff.isoformat(),)).fetchall()
-    con.close()
 
+    assessments = []     # (uid, assessment, info) for every job that reached the experience check
     kept = []
     seen_roles = set()   # drop repeat postings of the same role (company+title+city)
     counts = {g: 0 for g in GROUP_ORDER + ["reject"]}
@@ -607,13 +598,15 @@ def main():
         if ltier == "reject":
             counts["reject"] += 1
             continue
-        # years in the title ("(8-12 years)", "7+ Years") count too: Workday jobs often have no description
-        yrs = [y for y in (parse_exp(r["description"]), parse_exp(r["title"])) if y is not None]
-        exp_min = max(yrs) if yrs else None
-        verdict, exp_label = decide_exp(exp_min, is_senior(r["title"]))
-        if verdict == "reject":
+        # description and title ("(8-12 years)", "7+ Yrs") both count: Workday jobs often have no description
+        a = experience.assess(r["description"], r["title"])
+        exp_label = experience.label(a)
+        meta = {"company": r["company"], "title": r["title"], "url": r["url"], "ats": r["ats"]}
+        if a["experience_status"] == "REJECTED":
+            assessments.append((r["uid"], a, {**meta, "outcome": "rejected: experience"}))
             counts["reject"] += 1
             continue
+        assessments.append((r["uid"], a, {**meta, "outcome": "kept"}))
         group = tgroup
         seen_roles.add(role_key)
         counts[group] += 1
@@ -621,7 +614,7 @@ def main():
             "group": group, "company": r["company"], "title": r["title"],
             "location": lname, "tier": ltier, "exp": exp_label,
             "posted_at": r["posted_at"][:10], "url": r["url"],
-            "priority": focus + 1, "why": treason,
+            "priority": focus + 1, "why": treason, "exp_status": a["experience_status"],
         })
 
     # sort: group order, then your focus judged from the JD (AI ops / solutions /
@@ -631,9 +624,13 @@ def main():
                              TIER_RANK.get(j["tier"], 9),
                              j["posted_at"]), reverse=False)
 
+    save_assessments(con, assessments)
+    con.close()
+    # last guard before the shortlist is written: nothing rejected on experience gets in
+    kept = [j for j in kept if j["exp_status"] != "REJECTED"]
     with open(EXPORT, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["group", "priority", "company", "title",
-                                          "location", "exp", "posted_at", "url", "why"])
+                                          "location", "exp", "posted_at", "url", "why", "exp_status"])
         w.writeheader()
         for j in kept:
             w.writerow({k: j[k] for k in w.fieldnames})
@@ -649,7 +646,9 @@ def main():
             print(f"  P{j['priority']} [{j['tier']:<6}] {j['company']:<14} {j['title'][:50]:<50} "
                   f"| {j['location']:<16} | {j['exp']}")
         print()
-    print(f"Kept {len(kept)}  |  Rejected {counts['reject']}")
+    print(f"Kept {len(kept)}  |  Rejected {counts['reject']}"
+          f"  (experience: {sum(a['experience_status'] == 'REJECTED' for _, a, _ in assessments)} rejected,"
+          f" {sum(a['experience_status'] == 'UNKNOWN' for _, a, _ in assessments)} unknown - no description)")
     print("  " + " ".join(f"{g}={counts[g]}" for g in GROUP_ORDER))
     print(f"Exported -> {EXPORT.name}")
 

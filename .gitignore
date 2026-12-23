@@ -44,3 +44,9 @@ companies_before_200.csv
 vetted.json
 wanted_found.csv
 remote_boards_found.csv
+
+# --- Experience checks (generated) ---
+experience_decisions.jsonl
+experience_audit.csv
+experience_audit.md
+.pytest_cache/

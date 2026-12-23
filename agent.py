@@ -32,6 +32,7 @@ from collect import BLOCKLIST, wd_description
 from filter_jobs import (GROUP_ORDER, REJECT_AT_YEARS, SENIOR_REJECT_AT_YEARS, TIER_RANK,
                          classify_job, classify_title, is_senior, is_top, loc_tier, no_sponsorship, parse_exp)
 from judge_jobs import fetch_full
+import experience
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
@@ -220,7 +221,7 @@ def open_db():
     CREATE TABLE IF NOT EXISTS usage (at TEXT, tokens INT);
     """)
     cols = {r[1] for r in con.execute("PRAGMA table_info(verdicts)")}
-    for col in ("pay", "pay_note"):            # added later: older databases lack them
+    for col in ("pay", "pay_note", "exp_status", "exp_reason"):   # added later: older databases lack them
         if col not in cols:
             con.execute(f"ALTER TABLE verdicts ADD COLUMN {col} TEXT")
     return con
@@ -385,31 +386,6 @@ NUM_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "se
 _NUM = (r"(?:(?<![A-Za-z])(?=[A-Za-z])|(?<!\d)(?<!\d\.)(?=\d))"
         r"(\d{1,2}(?:\.\d)?|(?:" + "|".join(NUM_WORDS) + r")\b)")
 _ANY = r"(?:\d{1,2}(?:\.\d)?|(?:" + "|".join(NUM_WORDS) + r")\b)"
-_YR  = r"(?:years?|yrs?)\b"
-_CUE = r"\b(?:minimum|min\.?|at\s*least|atleast|more\s+than|>=|≥|upwards?\s+of)"
-YEAR_RANGE = re.compile(_NUM + r"\s*\+?\s*(?:" + _YR + r")?\s*(?:-|~|to)\s*" + _ANY + r"\s*\+?\s*" + _YR, re.I)
-YEAR_PATTERNS = [
-    re.compile(_NUM + r"\s*(?:\+|plus|or\s+(?:more|above))\s*" + _YR, re.I),                       # 6+ years, five or more years
-    re.compile(_CUE + r"\s*(?:of\s+)?(?:about\s+)?" + _NUM + r"\s*\+?\s*" + _YR, re.I),            # minimum of 5 years
-    re.compile(_NUM + r"\s*" + _YR + r"['’]?\s*(?:minimum\s+)?(?:of\s+)?(?:[\w&/-]+['’]?\s+){0,4}?"
-               r"(?:experience|exp)\b", re.I),                                                       # 5 years' experience
-    re.compile(r"(?:experience|exp)\s*(?:required|level)?\s*[:-]\s*" + _NUM + r"\s*\+?\s*"
-               r"(?:-\s*\d{1,2}(?:\.\d)?\s*\+?\s*)?" + _YR, re.I),                                 # Experience: 7+ yrs
-    re.compile(r"years\s+of\s+experience\s*(?:required|needed)?\s*[:-]\s*" + _NUM, re.I),          # Years of Experience: 8-10
-]
-# company history is not a requirement: "for over 10 years, we have..."
-HIST_BEFORE = re.compile(r"((?:for|in|after)\s+(?:over|more\s+than|nearly|almost)|over\s+the\s+(?:past|last)"
-                         r"|for\s+the\s+past|founded|history|since|legacy|been\s+around)[^.]{0,40}$", re.I)
-HIST_AFTER  = re.compile(r"^[^.]{0,40}(of\s+(?:history|innovation|serving|trust|excellence)"
-                         r"|in\s+business(?=\s*[.,;!]|\s*$)|\bold\b|and\s+counting)", re.I)
-# "preferred" extras are not a minimum: "5+ years preferred" (right after the figure,
-# lower case - a capital "Preferred Skills" is a new heading) or "Preferred: 5+ years"
-# (a heading just before it)
-_OPT = r"(?:preferred|preferable|desirable|nice[- ]to[- ]have|good[- ]to[- ]have|bonus|optional)"
-OPT_AFTER  = re.compile(r"^[^.;,]{0,30}?\b(?:preferred|preferable|desirable|nice to have|good to have|bonus"
-                        r"|a plus|an advantage|advantageous|optional)\b")
-OPT_BEFORE = re.compile(r"(?:[.;!?,:•·*]\s*|\s-\s)(?:\w+\s+){0,2}?" + _OPT + r"(?:\s+\w+){0,2}\s*[:(-]\s*$", re.I)
-
 def norm(s):
     """Plain text for reading: no HTML spaces, one kind of dash, one space between words."""
     s = (s or "").replace("&nbsp;", " ").replace("\xa0", " ").replace("’", "'")
@@ -425,37 +401,9 @@ def numbers_in(s):
     return {_num(m.group(1)) for m in re.finditer(_NUM, norm(s), re.I)}
 
 def years_found(text):
-    """(highest minimum the posting asks for, words showing it) - or (None, "").
-    A range counts as its lower end. Company history and 'preferred' extras are
-    skipped. Rules only, so it can miss unusual wording or catch a stray line."""
-    t = norm(text)
-    hits, ranges = [], []
-    for m in YEAR_RANGE.finditer(t):
-        ranges.append((m.start(), m.end()))
-        hits.append((m.start(), m.end(), m.group(1)))
-    for pat in YEAR_PATTERNS:
-        for m in pat.finditer(t):
-            if any(a <= m.start() < b for a, b in ranges):
-                continue                                   # the top end of a range
-            hits.append((m.start(), m.end(), m.group(1)))
-    best = None
-    for s, e, tok in hits:
-        v = _num(tok)
-        if not 0 <= v <= 15:                               # bigger numbers are company history
-            continue
-        if HIST_BEFORE.search(t[max(0, s - 60):e]) or HIST_AFTER.search(t[e:e + 60]):
-            continue
-        if OPT_AFTER.search(t[e:e + 45]) or OPT_BEFORE.search(t[max(0, s - 60):s]):
-            continue
-        if best is None or v > best[0]:
-            a, b = max(0, s - 45), min(len(t), e + 45)
-            snip = t[a:b]
-            if a > 0:
-                snip = snip.split(" ", 1)[-1]              # drop a cut-off first word
-            if b < len(t):
-                snip = snip.rsplit(" ", 1)[0]              # and a cut-off last word
-            best = (v, snip.strip())
-    return best if best else (None, "")
+    """(highest REQUIRED minimum the posting asks for, words showing it) - or (None, "").
+    Shared with the filter (experience.py): preferred figures and company history don't count."""
+    return experience.years_found(text)
 
 def check_verdict(v, job):
     """Validate the model's verdict and apply the hard rules. Returns (clean, error)."""
@@ -510,8 +458,11 @@ def check_verdict(v, job):
         return None, "pay_reason is required: the figure, the salary-site numbers or the seniority signals"
     out["pay"] = pay
     out["pay_note"] = (f'"{str(v.get("pay_quote"))[:80]}" - ' if pay.startswith("stated") else "") + str(v.get("pay_reason") or "")[:200]
-    limit = SENIOR_REJECT_AT_YEARS if is_senior(job["title"]) else REJECT_AT_YEARS
-    too_many = years is not None and years >= limit
+    limit = REJECT_AT_YEARS
+    # the posting's own words, read by rules (no model): a required 5+ years can't be argued away
+    det = experience.assess(job_text(job), job["title"])
+    out["exp_status"], out["exp_reason"] = det["experience_status"], det["reason"][:300]
+    too_many = (years is not None and years >= limit) or det["experience_status"] == "REJECTED"
     if out["verdict"] == "skip":
         why = v.get("skip_reason")
         if why not in SKIP_REASONS:
@@ -535,7 +486,13 @@ def check_verdict(v, job):
     # your rules win over the model's opinion
     if too_many and out["verdict"] != "skip":
         out["verdict"] = "skip"
-        out["concern"] = f"asks for {years:g} years (your limit: under {limit})"
+        out["concern"] = (f"asks for {years:g} years (your limit: under {limit})"
+                          if years is not None and years >= limit else f"experience: {det['reason']}")[:300]
+    if det["experience_status"] == "REJECTED":
+        out["exp_status"] = "REJECTED"
+    elif years is not None and years >= limit:
+        out["exp_status"] = "REJECTED"           # the model quoted a required 5+ years word for word
+        out["exp_reason"] = f'the posting says "{out["years_note"]}" ({years:g} years)'
     if out["recruiter"] and out["verdict"] == "apply":
         out["verdict"] = "maybe"
         out["concern"] = out["concern"] or "looks like a recruiter's posting"
@@ -661,8 +618,8 @@ def requeue_filled(jobs, con):
 
 def candidates(jobs, con):
     """Jobs worth researching, best first. Titles and cities are screened by
-    filter_jobs; the agent reads the experience requirement itself, so jobs the
-    simple parser thinks ask too much just go to the back of the queue."""
+    filter_jobs. Jobs whose REQUIRED minimum is 5+ years (experience.py) are left out;
+    jobs with no description to check go after the rest."""
     cutoff = (now() - timedelta(days=LOOK_BACK_DAYS)).isoformat()
     requeue_filled(jobs, con)
     done = {r["uid"] for r in con.execute("SELECT uid FROM verdicts")}
@@ -676,12 +633,11 @@ def candidates(jobs, con):
             continue
         j = dict(r)
         j["_place"] = place
-        yrs = [y for y in (parse_exp(r["description"]), parse_exp(r["title"])) if y is not None]
-        exp = max(yrs) if yrs else None          # years in the title count too
-        if exp is not None and exp >= HIDE_YEARS:
-            continue
-        limit = SENIOR_REJECT_AT_YEARS if is_senior(r["title"]) else REJECT_AT_YEARS
-        j["_rank"] = (exp is not None and exp >= limit, GROUP_ORDER.index(group),
+        a = experience.assess(r["description"], r["title"])   # description and title both count
+        if a["experience_status"] == "REJECTED":
+            continue                             # a required 5+ years: never researched
+        j["_exp"] = a
+        j["_rank"] = (a["experience_status"] == "UNKNOWN", GROUP_ORDER.index(group),
                       focus, TIER_RANK.get(tier, 9))
         out.append(j)
     out.sort(key=lambda j: j["posted_at"], reverse=True)      # newest first...
@@ -702,9 +658,17 @@ def recent(con):
 
 SECTIONS = ("apply", "maybe", "analyst", "pay", "mba", "skip")
 
+def too_much_experience(r):
+    """A required 5+ years, by the model's word-for-word quote or by the rules."""
+    keys = r.keys() if hasattr(r, "keys") else r
+    return ((r["min_years"] is not None and r["min_years"] >= REJECT_AT_YEARS)
+            or ("exp_status" in keys and r["exp_status"] == "REJECTED"))
+
 def section(r):
     """Where a job goes in the report. Analyst roles are a last choice, so apply /
     maybe analyst jobs get their own list after the others."""
+    if too_much_experience(r):
+        return "skip"
     if r["verdict"] in ("apply", "maybe") and classify_title(r["title"])[0] == "adjacent":
         return "analyst"
     return r["verdict"]
@@ -1005,12 +969,13 @@ def run(con, limit, model):
                 break
             continue
         con.execute("""INSERT OR IGNORE INTO verdicts (uid,company,title,location,posted_at,url,verdict,
-            score,min_years,years_note,recruiter,ai_related,reason,concern,steps,tokens,model,judged_at,pay,pay_note)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            score,min_years,years_note,recruiter,ai_related,reason,concern,steps,tokens,model,judged_at,pay,pay_note,
+            exp_status,exp_reason)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (job["uid"], job["company"], job["title"].strip(), job["_place"], job["posted_at"], job["url"],
              v["verdict"], v["score"], v["min_years"], v["years_note"], int(v["recruiter"]),
              int(v["ai_related"]), v["reason"], v["concern"], " > ".join(steps), tokens, MODEL,
-             now().isoformat(), v["pay"], v["pay_note"]))
+             now().isoformat(), v["pay"], v["pay_note"], v.get("exp_status"), v.get("exp_reason")))
         con.commit()
         done[v["verdict"]] += 1
         print(f"      -> {v['verdict']} ({v['score']}) {v['reason'][:110]}  [{tokens} tokens]")
