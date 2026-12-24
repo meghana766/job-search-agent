@@ -88,6 +88,13 @@ back-office processing jobs suitable. FOCUS - the jobs the candidate wants most 
   strategy execution, business / digital transformation, process / operational
   excellence, strategic programmes, COO Office / Founder's Office, business systems /
   enterprise applications, internal tools, technical or product operations.
+  At banks, financial firms and GCCs this often appears as "Business Execution
+  Consultant" (e.g. Wells Fargo), "Corporate Planning & Management" (e.g. Goldman Sachs:
+  business intelligence, product finance, procurement analyst / associate), business
+  management, business operations analysis or COO-office roles: treat these as FOCUS
+  work, more so when GenAI, automation or process improvement is part of it. Planning /
+  finance-flavoured work there is not a reason to skip; only skip if it is purely
+  accounting, financial reporting or a sales role.
 - AI / intelligent automation specialist, analyst or builder (building AI workflows with
   no-code, Python, SQL, APIs), including generic titles (e.g. "Technical Specialist")
   whose work is applying GenAI / Python / SQL / automation to an operations team's
@@ -96,6 +103,14 @@ back-office processing jobs suitable. FOCUS - the jobs the candidate wants most 
   AI quality or evaluation analyst / specialist, conversational / voice AI operations,
   AI governance or responsible-AI operations (reviewing transcripts and outputs, accuracy
   and routing checks, human-in-the-loop controls). Not ML research or model training.
+- Enterprise delivery families (titles vary a lot): business / digital / process / operating-
+  model transformation, operational excellence and continuous improvement; product
+  operations, enablement, implementation and adoption; business / enterprise applications,
+  business systems, integration and API integration analysts; technical / business /
+  transformation programme delivery, PMO, technical delivery; implementation specialist /
+  manager, solution delivery, business technology / technology business partner; process
+  owner, process governance / intelligence / mining / orchestration; platform enablement and
+  platform operations; banking / lending / credit / risk transformation and systems roles.
 ALSO GOOD (apply if the work is clearly AI / technical): AI, technical, platform, data or
 automation Product Manager / Owner, Product Builder, Technical Program Manager; and
 consultant roles: AI / GenAI consultant, technical / solution / implementation /
@@ -105,8 +120,11 @@ solutions work - never skip it as "not product work"; services-firm employers ar
 LOWER PRIORITY ("maybe" at most, never "apply"): plain Product Manager / Product Owner /
 Program Manager roles with no AI, automation or technical angle in the work itself -
 judge by the description, not just the title. Also lower: Customer Success (customer-
-facing, not support or sales), revenue operations analyst, and as a last choice product
-analyst or business analyst.
+facing, not support or sales), revenue operations analyst, sales systems / sales technology,
+partner enablement / channel operations, BI / business analytics, data operations, data
+quality and data governance analysts, and as a last choice product analyst or business
+analyst. These are "maybe" when the work is real analysis, systems or process work, not
+data entry or plain report production.
 Analyst / associate / manager level, at BFSI firms, GCCs, enterprise SaaS, AI and product
 companies; prefer established product-led employers over services-led, sales-led or
 purely transactional ones. Has worked closely with sales, so sales-facing or pre-sales

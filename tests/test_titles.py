@@ -59,6 +59,33 @@ def test_ai_quality_titles_are_kept(title):
     assert classify_title(title)[0] == "core"
 
 
+FAMILY_CORE = ["Business Process Re-engineering Analyst", "Transformation Office Analyst",
+               "Enterprise Applications Analyst", "API Integration Analyst", "PMO Analyst - Technology",
+               "Implementation Manager", "Process Mining Analyst", "Platform Enablement Analyst",
+               "Lending Platform Analyst", "Human-in-the-Loop Operations Specialist",
+               "Forward-Deployed Solutions Analyst", "Business Solutions Engineer"]
+FAMILY_ADJ = ["Business Intelligence Analyst", "Data Governance Analyst", "Sales Systems Analyst",
+              "Partner Enablement Specialist", "Management Information Systems Analyst"]
+FAMILY_OUT = ["Forward Deployed Engineer", "Enterprise Application Development Engineer", "ITSM Engineer",
+              "Senior Power BI Developer", "Apprentice - Data Operations Analyst",
+              "Head Corp and Risk Technology India", "Talent Acquisition Reporting & MIS Analyst"]
+
+
+@pytest.mark.parametrize("title", FAMILY_CORE)
+def test_job_family_core(title):
+    assert classify_title(title)[0] == "core"
+
+
+@pytest.mark.parametrize("title", FAMILY_ADJ)
+def test_job_family_adjacent(title):
+    assert classify_title(title)[0] == "adjacent"
+
+
+@pytest.mark.parametrize("title", FAMILY_OUT)
+def test_job_family_coding_and_junk_stay_out(title):
+    assert classify_title(title)[0] == "reject"
+
+
 def test_existing_wanted_titles_unchanged():
     assert classify_title("Lead AI Solutions Architect")[0] == "core"
     assert classify_title("Customer Success Manager")[0] == "core"

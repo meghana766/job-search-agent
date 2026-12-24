@@ -494,6 +494,76 @@ def focus_rank(title):
         return 1
     return 2
 
+# ----- job families from the profile review (24 Dec 2026) --------------------
+# Titles from the enterprise job-family map that no other rule covered.
+# core: transformation, product ops, business / enterprise applications,
+# integration, programme delivery, AI adoption / governance / agents, process
+# intelligence, platform, solutions delivery, BFSI technology.
+# adjacent (researched last, listed as analyst roles): BI / data / reporting,
+# revenue / sales systems / partner operations.
+FAM_CORE = re.compile(r"""
+    \b(?:transformation|operating\s+model|re-?engineering|continuous\s+improvement|business\s+excellence)\b
+      .*\b(?:analyst|associate|specialist|consultant|manager|lead|office|officer|owner|partner|coordinator)\b
+  | \btransformation\s+office\b
+  | \benterprise\s+change\b | \bai\s+change\b
+  | \bproduct\s+(?:performance|implementation|adoption|lifecycle|quality)\b
+  | \b(?:business|enterprise)\s+applications?\b
+  | \bapplications?\s+(?:analyst|portfolio|lifecycle|implementation|owner)\b
+  | \b(?:enterprise|api|application|vendor|data)?\s*integration\s+(?:analyst|business\s+analyst|coordinator|specialist|program\w*|manager|lead)\b
+  | \bbusiness\s+relationship\s+manag\w*
+  | \b(?:enterprise|technology|technical|business|transformation|implementation|integration|ai\s+transformation|automation)\s+program(?:me)?\s+(?:analyst|coordinator|associate|manager)\b
+  | \bprogram(?:me)?\s+delivery\b | \btechnical\s+delivery\s+manager\b | \bpmo\b
+  | \bai\s+(?:transformation|adoption|controls|process|agent|workflow|business\s+systems)\b
+  | \bagent\s+(?:workflow|performance)\b
+  | human[\s-]+in[\s-]+the[\s-]+loop | \bhuman\s+oversight\b | \bmodel\s+output\s+validation\b
+  | \boperational\s+(?:performance|intelligence)\b | \bbusiness\s+planning\s+analyst\b
+  | \bmanagement\s+operations\b
+  | \benterprise\s+(?:operations|process|platform|solutions?|implementation|systems|data)\b
+  | \b(?:business\s+)?process\s+(?:owner|governance|intelligence|mining|orchestration|management\s+analyst)\b
+  | \bworkflow\s+(?:governance|architect)\b | \bautonomous\s+operations\b | \bprocess\s+architect\b
+  | \bsolution\s+(?:delivery|manager)\b | \bassociate\s+solution\s+manager\b
+  | \bimplementation\s+(?:specialist|manager|lead|consultant|analyst)\b
+  | \bbusiness\s+technology\b | \btechnology\s+(?:business\s+partner|partner\s+manager|controls)\b
+  | \bservice\s+management\s+analyst\b | \bitsm\b | \bit\s+governance\b
+  | \b(?:technical|platform)\s+enablement\b | \bplatform\s+operations\b
+  | \b(?:banking|lending|financial\s+services|risk(?:\s+operations)?|credit)\s+(?:transformation|systems|platform|technology)\b
+  | \b(?:financial|banking)\s+product\s+operations\b | \bcredit\s+operations\s+analyst\b
+  | \bautomation\s+(?:program\w*|business\s+analyst)\b
+  | \bforward[\s-]+deployed\b
+  | \b(?:enterprise|business)\s+solutions?\s+engineer\b
+  | \b(?:customer\s+)?solutions?\s+architect\s*[-–—,]?\s*associate\b | \bassociate\s+solutions?\s+architect\b
+""", re.I | re.X)
+FAM_ADJ = re.compile(r"""
+    \bbusiness\s+intelligence\b | \bbi\s+(?:analyst|developer)\b
+  | \bbusiness\s+(?:analytics|reporting)\b | \b(?:operations|revenue|analytics)\s+(?:analytics|enablement|product)\b
+  | \bdata\s+(?:operations|quality|governance|platform\s+operations|product\s+operations)\b
+  | \bbusiness\s+data\s+operations\b
+  | \bmanagement\s+information\s+systems?\b | \bmis\s+analyst\b
+  | \bsales\s+(?:systems|technology|performance)\b | \bcommercial\s+operations\b
+  | \bpartner\s+enablement\b | \bchannel\s+operations\b | \bbusiness\s+development\s+operations\b
+  | \bcustomer\s+lifecycle\s+operations\b
+""", re.I | re.X)
+FAM_NOT = re.compile(r'\b(software|backend|back[-\s]end|front[-\s]?end|full[-\s]?stack|devops|sre|site\s+reliability'
+                     r'|data\s+engineer\w*|ml\s+engineer|machine\s+learning|network|security\s+engineer|qa|tester|test'
+                     r'|intern|internship|trainee|data\s+entry|clinical|nurs\w*|hospital|mechanical|electrical|civil'
+                     r'|plant|manufacturing|warehouse|hr|human\s+resources|payroll|recruit\w*|talent|apprentice\w*'
+                     r'|head|dgm|agm|contracts?|engineer\w*|developer\w*|programmer)\b', re.I)
+# engineer words that are not engineering jobs (removed before FAM_NOT is checked)
+FAM_ENG_OK = re.compile(r're-?engineering|\b(?:enterprise|business)\s+solutions?\s+engineer\b', re.I)
+
+def job_family(title):
+    """'core' / 'adjacent' / '' for the job-family titles above. Coding roles
+    (incl. plain Forward Deployed Engineer) stay out; business-side
+    forward-deployed / solutions titles are in."""
+    t = title or ""
+    if FAM_NOT.search(FAM_ENG_OK.sub(" ", t)):
+        return ""
+    if FAM_CORE.search(t):
+        return "core"
+    if FAM_ADJ.search(t):
+        return "adjacent"
+    return ""
+
 def classify_title(title):
     """Return (group, reason). group in reject/core/ai_native/product/adjacent.
     product = plain Product Manager / Owner / Program Manager with no AI or tech angle.
@@ -515,6 +585,10 @@ def classify_title(title):
     if kind:
         return "core", {"ai": "AI / GenAI consultant", "platform": "platform consultant (SAP, Salesforce ...)",
                         "technical": "technical / solution consultant"}[kind]
+    fam = job_family(t)
+    if fam:
+        return fam, ("job family (transformation / systems / AI / programme / process / platform)"
+                     if fam == "core" else "job family (BI / data / revenue & sales systems)")
     # Software engineering is out, whatever else the title says.
     if is_swe(t):
         return "reject", "engineering role"
