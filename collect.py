@@ -12,7 +12,7 @@ Run:  python collect.py
 """
 
 import csv, json, random, sqlite3, re, html, socket, sys, threading, time
-import urllib.request, urllib.error
+import urllib.request, urllib.error, http.cookiejar, zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -549,12 +549,43 @@ def workable(company, ident):
 WD_DETAIL_DAYS = 3
 WD_MAX_JOBS    = 300
 
-def post_json(url, body):
-    req = urllib.request.Request(url, data=json.dumps(body).encode(),
-                                 headers=dict(UA, **{"Content-Type": "application/json",
-                                                     "Accept": "application/json"}))
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+# Workday sites set session cookies (__cf_bm, PLAY_SESSION ...) and expect them
+# back, as any browser or HTTP client with a cookie store does. Without them the
+# job list is often answered with a Cloudflare 429; on 23 Dec 2026, 5 of 5 such
+# lists answered 200 once the cookies they had set were sent back. One cookie
+# store per Workday host; nothing else about the request changes.
+_wd_openers, _wd_openers_lock = {}, threading.Lock()
+
+def wd_open(req):
+    host = urllib.parse.urlsplit(req.full_url).netloc
+    with _wd_openers_lock:
+        op = _wd_openers.get(host)
+        if op is None:
+            jar = http.cookiejar.CookieJar()
+            op = _wd_openers[host] = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+            op.jar = jar
+    with op.open(req, timeout=TIMEOUT) as r:
         return r.read().decode("utf-8", "replace")
+
+def wd_cookies(base):
+    op = _wd_openers.get(urllib.parse.urlsplit(base).netloc)
+    return len(op.jar) if op else 0
+
+def wd_get(url):
+    return wd_open(urllib.request.Request(url, headers=UA))
+
+def post_json(url, body):
+    return wd_open(urllib.request.Request(url, data=json.dumps(body).encode(),
+                                          headers=dict(UA, **{"Content-Type": "application/json",
+                                                              "Accept": "application/json"})))
+
+# Workday jobs whose description is already stored (filled in by main()), so it
+# is not fetched again every run.
+WD_HAVE_DESC = set()
+
+def wd_worth_detail(title):
+    from filter_jobs import worth_reading
+    return worth_reading(title)
 
 def wd_age_days(text):
     t = (text or "").lower()
@@ -582,7 +613,7 @@ def wd_detail(base, tenant, site, path):
         return None
     for wait in (4, None):                # a plain rate limit (no challenge) gets one short retry
         try:
-            return json.loads(get(f"{base}/wday/cxs/{tenant}/{site}{path}")).get("jobPostingInfo") or {}
+            return json.loads(wd_get(f"{base}/wday/cxs/{tenant}/{site}{path}")).get("jobPostingInfo") or {}
         except urllib.error.HTTPError as e:
             if is_challenge(e):
                 _wd_challenged[base] = time.time()
@@ -620,6 +651,7 @@ def _workday_term(company, ident, term):
     today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     out, offset = [], 0
     while offset < WD_MAX_JOBS:
+        resent = False
         for wait in (0, 20, 45, 90):          # Workday answers 429 when asked too fast: back off
             time.sleep(wait)
             try:
@@ -628,8 +660,20 @@ def _workday_term(company, ident, term):
                                              "searchText": term}))
                 break
             except urllib.error.HTTPError as e:
+                if is_challenge(e) and not resent and wd_cookies(base):
+                    # the 429 set the site's session cookies: send the same request
+                    # once more with them (the challenge itself is not answered)
+                    resent = True
+                    time.sleep(2)
+                    try:
+                        data = json.loads(post_json(f"{base}/wday/cxs/{tenant}/{site}/jobs",
+                                                    {"appliedFacets": {}, "limit": 20, "offset": offset,
+                                                     "searchText": term}))
+                        break
+                    except urllib.error.HTTPError as e2:
+                        e = e2
                 if e.code != 429 or wait == 90 or is_challenge(e):
-                    raise                         # a bot check does not clear by waiting
+                    raise e                       # a bot check does not clear by waiting
         posts = data.get("jobPostings") or []
         if offset == 0:
             total = data.get("total") or 0      # Workday reports it on the first page only
@@ -644,7 +688,11 @@ def _workday_term(company, ident, term):
             jid = (j.get("bulletFields") or [path.rsplit("_", 1)[-1]])[0]
             posted = today - timedelta(days=age) if age is not None else None
             desc = ""
-            if age is not None and age <= WD_DETAIL_DAYS:
+            if f"workday:{str(jid)}" in WD_HAVE_DESC:
+                if many:
+                    continue                      # stored earlier with its full record: nothing to add
+            elif (age is not None and age <= WD_DETAIL_DAYS
+                    and wd_worth_detail(j.get("title", ""))):   # only jobs whose text can matter
                 info = wd_detail(base, tenant, site, path)
                 time.sleep(1.0)
                 if info:
@@ -1091,6 +1139,43 @@ ADAPTERS = {
 }
 
 # ---------------------------------------------------------------- fetching
+def utc_stamp():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def fail_details(e):
+    """What a failed HTTP answer said, for the log: when, which URL, and the
+    headers that tell a Cloudflare challenge (Cf-Mitigated) from a rate limit
+    (Retry-After)."""
+    h = e.headers or {}
+    url = getattr(e, "url", None) or getattr(e, "filename", "") or ""
+    return (f"at={utc_stamp()} url={url} server={h.get('Server') or '-'} "
+            f"cf-mitigated={h.get('Cf-Mitigated') or '-'} retry-after={h.get('Retry-After') or '-'} "
+            f"cf-ray={h.get('Cf-Ray') or '-'}")
+
+# Workday boards are split between the two runs of a weekday (Mon-Fri have a
+# 07:30 and a 15:30 run): each run asks half the Workday sites, so each site is
+# asked half as often. The 22 Dec morning run after a quiet night reached 395 of
+# 398; busier runs lost 118-334 to 429s. Saturday and Sunday have one run, which
+# takes every board. A board that failed or was not reached is retried in the
+# next run whatever its half. --all-workday turns the split off.
+WD_RETRY_FILE = BASE / "workday_retry.json"
+
+def workday_half(ident):
+    return zlib.crc32(ident.lower().encode()) % 2
+
+def workday_plan(now=None):
+    """None = every Workday board this run, else the half (0 or 1) to take."""
+    now = now or datetime.now()
+    if "--all-workday" in sys.argv or now.weekday() >= 5:
+        return None
+    return 0 if now.hour < 12 else 1
+
+def load_workday_retry():
+    try:
+        return set(json.loads(WD_RETRY_FILE.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return set()
+
 class Fetcher:
     """Fetches boards in parallel. If the internet drops, every worker waits at
     the same gate; still down after OUTAGE_WAIT_MIN -> the rest are skipped."""
@@ -1132,7 +1217,7 @@ class Fetcher:
                 if e.code in (429, 500, 502, 503, 504) and attempt < 3:
                     time.sleep(5 * attempt)
                     continue
-                print(f"[fail] {name:<14} {ats}:{ident}  HTTP {e.code}")
+                print(f"[fail] {name:<14} {ats}:{ident}  HTTP {e.code}  {fail_details(e)}")
                 return "fail", None
             except Exception as e:
                 if network_error(e) and attempt < 3:
@@ -1140,7 +1225,7 @@ class Fetcher:
                         return "skipped", None
                     time.sleep(2 * attempt)
                     continue
-                print(f"[fail] {name:<14} {ats}:{ident}  {e}")
+                print(f"[fail] {name:<14} {ats}:{ident}  {e}  at={utc_stamp()}")
                 return "fail", None
 
 # ---------------------------------------------------------------- database
@@ -1181,9 +1266,11 @@ def backfill_workday(con):
     for recent jobs still without text, newest first, so the description-first
     filter can see jobs whose title alone looks unrelated."""
     rows = con.execute(
-        "SELECT uid, url FROM jobs WHERE ats='workday' AND length(coalesce(description,''))<300 "
-        "AND posted_at > ? ORDER BY posted_at DESC LIMIT ?",
-        ((datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)).isoformat(), BACKFILL_MAX_JOBS)).fetchall()
+        "SELECT uid, url, title FROM jobs WHERE ats='workday' AND length(coalesce(description,''))<300 "
+        "AND posted_at > ? ORDER BY posted_at DESC",
+        ((datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)).isoformat(),)).fetchall()
+    # only jobs whose text can change the filter's answer (see filter_jobs.worth_reading)
+    rows = [(uid, url) for uid, url, title in rows if wd_worth_detail(title)][:BACKFILL_MAX_JOBS]
     if not rows:
         return
     stop_at, filled, strikes = time.time() + BACKFILL_MAX_MIN * 60, 0, {}
@@ -1229,6 +1316,16 @@ def main():
             print(f"[skip] {name}: unknown ats '{ats}'")
             continue
         todo.append((name, ats, ident))
+
+    half, retry = workday_plan(), load_workday_retry()
+    if half is not None:
+        n_wd = sum(a == "workday" for _, a, _ in todo)
+        todo = [x for x in todo if x[1] != "workday" or workday_half(x[2]) == half or x[2] in retry]
+        print(f"Workday: half {half} of the boards this run, plus {len(retry)} left over from the last run "
+              f"({sum(a == 'workday' for _, a, _ in todo)} of {n_wd})")
+    WD_HAVE_DESC.update(u for (u,) in cur.execute(
+        "SELECT uid FROM jobs WHERE ats='workday' AND length(coalesce(description,''))>=300"))
+    wd_missed = set()
     random.shuffle(todo)                      # if time runs out, a different set is skipped each run
     print(f"Collecting India jobs posted in the last {days} day(s) from {len(todo)} boards "
           f"(stops starting new boards after {COLLECT_MAX_MIN} min)...\n")
@@ -1243,6 +1340,8 @@ def main():
         status, jobs = fut.result()
         if status == "fail":
             failed += 1
+        if ats == "workday" and status != "ok":
+            wd_missed.add(ident)
         if jobs is None:
             continue
         reached += 1
@@ -1294,6 +1393,9 @@ def main():
               f"recent={len(recent):<4} new={new}{extra}")
     for p in pools.values():
         p.shutdown()
+    # failed, timed out or skipped in an outage: all asked again next run
+    WD_RETRY_FILE.write_text(json.dumps(sorted(wd_missed)), encoding="utf-8")
+    print(f"[ok]  Workday boards to retry next run: {len(wd_missed)}")
     if fetcher.timed_out:
         print(f"[time] {fetcher.timed_out} board(s) not reached in {COLLECT_MAX_MIN} min - tried again next run")
     backfill_oracle(con)

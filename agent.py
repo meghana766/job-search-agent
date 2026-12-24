@@ -56,6 +56,7 @@ MAX_STEPS        = 7         # model calls per job, then it must decide
 JOBS_PER_DAY     = 30        # every candidate gets researched; ~5.5k tokens each fits the daily budget
 TOKENS_PER_DAY   = 185_000   # Groq's free plan allows 200,000
 TOKENS_PER_MIN   = 7_000     # free plan: 8,000
+JOB_RESERVE      = 14_000    # start a job only with this much left (95% of jobs used under 13,441)
 MAX_OUT          = 900       # tokens per reply
 MAX_JOB_CHARS    = 7_000     # longer posts: start and end are kept
 LOOK_BACK_DAYS   = 6         # unjudged jobs this recent are still candidates
@@ -66,8 +67,18 @@ HIDE_YEARS       = 6      # jobs asking this many years or more are never resear
 GOAL = """You are a job research agent. Goal: decide whether ONE job is worth this
 candidate's time, using evidence, not guesses.
 
-CANDIDATE: in India, about 2.5 years of product experience, moving toward hands-on AI
-work that sits between business and tech. FOCUS - the jobs the candidate wants most ("apply"):
+CANDIDATE: in India, about 2.5 years of experience across product / operations and software
+engineering, moving toward hands-on AI work that sits between business and tech.
+FINTECH BACKGROUND (a real plus, weigh it): current role is product & operations at a
+mortgage-lending fintech - automated credit assessment from bank statements (Python,
+20+ bank formats), built an AI + rules workflow that turns bank rate / policy notices into
+product-database updates with human approval, disbursal-pipeline and banker workflows,
+case tracking, Salesforce CRM and API-to-dashboard reporting. Before that, software
+engineer at an enterprise payments company (cloud deployment, CI/CD, PCI DSS compliance
+work). So lending, credit, mortgage, payments and banking roles are a domain fit when the
+work is transformation, automation, AI, product, solutions or strategy & operations - say
+so in "why". Domain fit does not make plain credit-analyst, underwriting, collections or
+back-office processing jobs suitable. FOCUS - the jobs the candidate wants most ("apply"):
 - AI operations / AI enablement / AI adoption / AgentOps: running and improving how a
   team or company uses AI, workflows, automation.
 - AI solutions / deployment / implementation: AI Solutions Architect or Consultant
@@ -81,8 +92,16 @@ work that sits between business and tech. FOCUS - the jobs the candidate wants m
   no-code, Python, SQL, APIs), including generic titles (e.g. "Technical Specialist")
   whose work is applying GenAI / Python / SQL / automation to an operations team's
   process improvement, STP, data quality and controls.
+- AI quality / evaluation / governance: checking that AI systems in real use do the job -
+  AI quality or evaluation analyst / specialist, conversational / voice AI operations,
+  AI governance or responsible-AI operations (reviewing transcripts and outputs, accuracy
+  and routing checks, human-in-the-loop controls). Not ML research or model training.
 ALSO GOOD (apply if the work is clearly AI / technical): AI, technical, platform, data or
-automation Product Manager / Owner, Product Builder, Technical Program Manager.
+automation Product Manager / Owner, Product Builder, Technical Program Manager; and
+consultant roles: AI / GenAI consultant, technical / solution / implementation /
+techno-functional consultant, and platform consultants (SAP, Salesforce, ServiceNow,
+Workday, Oracle, D365, Power Platform and similar). A consultant role is product /
+solutions work - never skip it as "not product work"; services-firm employers are fine here.
 LOWER PRIORITY ("maybe" at most, never "apply"): plain Product Manager / Product Owner /
 Program Manager roles with no AI, automation or technical angle in the work itself -
 judge by the description, not just the title. Also lower: Customer Success (customer-
@@ -779,6 +798,64 @@ def day_label(d, short=False):
         return name or day.strftime("%a %d %b")
     return (f"{name} - " if name else "") + day.strftime("%A %d %B %Y")
 
+def country_label(city, remote, location_raw):
+    """India, Belgium, Austria, or 'Remote (worldwide)' for remote jobs open beyond India."""
+    if city in ("Belgium", "Austria"):
+        return city
+    if remote and not city and not re.search(r"\bindia\b", location_raw or "", re.I):
+        return "Remote (worldwide)"
+    return "India"
+
+
+FILTER_JS = """
+(function () {
+  const cards = Array.from(document.querySelectorAll('.j[data-country]'));
+  cards.forEach((c, i) => { c._home = c.parentNode; c._i = i; });
+  let country = 'all';
+  const sel = document.getElementById('fd');
+  function match(c, day) {
+    const okC = country === 'all' || (country === 'abroad' ? c.dataset.country !== 'India' : c.dataset.country === country);
+    const okD = day === 'all' || day === 'flat' || c.dataset.day === day;
+    return okC && okD;
+  }
+  function apply() {
+    const day = sel.value, flat = day === 'flat';
+    // put every card back where it was, in the original order
+    cards.slice().sort((a, b) => a._i - b._i).forEach(c => c._home.appendChild(c));
+    if (flat) {
+      document.querySelectorAll('.rg').forEach(rg => {
+        const f = rg.querySelector('.flat');
+        const mine = cards.filter(c => (c.dataset.country === 'India') === (rg.dataset.region === 'india'))
+                          .sort((a, b) => a.dataset.rank - b.dataset.rank);
+        mine.forEach(c => f.querySelector(c.dataset.skip === '1' ? 'details .cards' : '.cards').appendChild(c));
+      });
+    }
+    let n = 0;
+    cards.forEach(c => { const ok = match(c, day); c.classList.toggle('hide', !ok); if (ok) n++; });
+    document.querySelectorAll('.rg').forEach(rg => {
+      rg.querySelector('.grouped').hidden = flat;
+      rg.querySelector('.flat').hidden = !flat;
+      rg.querySelectorAll('details.sk').forEach(d => {
+        const v = d.querySelectorAll('.j:not(.hide)').length;
+        d.querySelector('summary span').textContent = v;
+        d.classList.toggle('hide', v === 0);
+      });
+      rg.querySelectorAll('.bt, .dy').forEach(b => b.classList.toggle('hide', !b.querySelector('.j:not(.hide)')));
+      rg.classList.toggle('hide', !rg.querySelector('.j:not(.hide)') && !(country === 'all' && day === 'all'));
+    });
+    document.getElementById('shown').textContent = n + ' shown';
+  }
+  document.querySelectorAll('.flt button').forEach(b => b.onclick = () => {
+    country = b.dataset.c;
+    document.querySelectorAll('.flt button').forEach(x => x.classList.toggle('on', x === b));
+    apply();
+  });
+  sel.onchange = apply;
+  apply();
+})();
+"""
+
+
 def write_report(con):
     rows = recent(con)
     too_senior = {r[0] for r in con.execute("SELECT url FROM verdicts WHERE min_years >= ?", (HIDE_YEARS,))}
@@ -787,14 +864,17 @@ def write_report(con):
     marked = {r["uid"]: r["good"] for r in con.execute("SELECT uid, good FROM feedback")}
     # jobs the agent has not researched yet have no verdict: find their id in jobs.db
     # so they can be rated too
-    uid_by_url, contacts, nosponsor = {}, {}, {}
+    uid_by_url, contacts, nosponsor, country_of = {}, {}, {}, {}
     try:
         jdb = sqlite3.connect(f"file:{JOBS_DB.as_posix()}?mode=ro", uri=True)
         urls = [j["url"] for j in listed.values()] + [r["url"] for r in rows]
         for i in range(0, len(urls), 500):
             chunk = urls[i:i + 500]
-            for u, uid, desc in jdb.execute(f"SELECT url, uid, description FROM jobs WHERE url IN ({','.join('?' * len(chunk))})", chunk):
+            for u, uid, desc, city, rem, raw in jdb.execute(
+                    f"SELECT url, uid, description, city, remote_india, location_raw FROM jobs "
+                    f"WHERE url IN ({','.join('?' * len(chunk))})", chunk):
                 uid_by_url[u] = uid
+                country_of[u] = country_label(city, rem, raw)
                 found = posting_contacts(desc)
                 if found:
                     contacts[u] = found
@@ -806,6 +886,16 @@ def write_report(con):
         pass
     e = lambda s: html.escape(str(s or ""))
     link = lambda u: e(u) if str(u).startswith("https://") else "#"
+
+    def where(r, j):
+        url = (r or j)["url"]
+        if url in country_of:
+            return country_of[url]
+        loc = str((r or j)["location"] or "")
+        for c in ("Belgium", "Austria"):
+            if c.lower() in loc.lower():
+                return c
+        return "India"
     css = """body{font-family:Segoe UI,Arial,sans-serif;background:#f6f7f9;color:#1c2024;margin:0;padding:24px}
     .w{max-width:760px;margin:0 auto}h1{font-size:20px;margin:0}h2{font-size:15px;margin:24px 0 8px;color:#18794e}
     .s,.m{color:#60646c;font-size:13px}.j{background:#fff;border:1px solid #e2e4e8;border-radius:10px;padding:12px 14px;margin:8px 0}
@@ -814,10 +904,12 @@ def write_report(con):
     .f{margin-top:8px;font-size:13px}.f input{width:45%;margin-right:6px;padding:3px}
     .f button{margin-right:4px;cursor:pointer}.f button.on{background:#18794e;color:#fff}"""
 
-    def card(r, j):
+    def card(r, j, attrs=""):
         """r: the agent's verdict (or None). j: the shortlist row (or None)."""
         url = r["url"] if r else j["url"]
         tag = "<span class='n'>NEW</span>" if j and j["new"] else ""
+        if where(r, j) != "India":
+            tag += f"<span class='v v-abroad'>{e(where(r, j))}</span>"
         meta = [f"#{r['id']}"] if r else []
         meta += [e((r or j)["company"]), e((r or j)["location"])]
         if r:
@@ -831,7 +923,7 @@ def write_report(con):
             tag += f"<span class='v v-{e(section(r))}'>{e(section(r))}</span>"
         if not j:
             meta += ["not on today's shortlist"]
-        out = (f"<div class='j{'' if j else ' old'}'>{tag}<a href='{link(url)}' target='_blank' rel='noopener'>"
+        out = (f"<div class='j{'' if j else ' old'}'{attrs}>{tag}<a href='{link(url)}' target='_blank' rel='noopener'>"
                f"{e((r or j)['title'])}</a><div class='m'>{' &middot; '.join(meta)}</div>")
         if nosponsor.get(url):
             out += ("<div class='c'><b>No visa sponsorship</b> (or right to work required): &ldquo;"
@@ -856,7 +948,14 @@ def write_report(con):
     border-bottom:2px solid #1c2024}.batch{font-size:14px;margin:16px 0 6px;color:#18794e}.batch span{color:#60646c;font-weight:400}
     .v{border-radius:5px;padding:1px 7px;font-size:12px;margin-right:6px;background:#e2e4e8;color:#1c2024}
     .v-apply{background:#d3f4e1;color:#18794e}.v-maybe{background:#ffeccc;color:#9a5b00}.v-analyst,.v-mba{background:#e1ecfb;color:#0b4a9a}.v-pay{background:#fde2e2;color:#a1271f}
-    details{margin:6px 0}summary{cursor:pointer;color:#60646c;font-size:13px}.old{opacity:.75}"""
+    details{margin:6px 0}summary{cursor:pointer;color:#60646c;font-size:13px}.old{opacity:.75}
+    .v-abroad{background:#efe7fb;color:#5b2a9a}
+    .flt{position:sticky;top:0;z-index:2;background:#f6f7f9;padding:10px 0;border-bottom:1px solid #e2e4e8;font-size:13px}
+    .flt div{margin:4px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+    .flt button{font-size:12px;background:#fff;border:1px solid #e2e4e8;border-radius:14px;padding:3px 10px;cursor:pointer}
+    .flt button.on{background:#1c2024;color:#fff;border-color:#1c2024}.flt select{font-size:13px;padding:3px}
+    .region{font-size:19px;color:#1c2024;margin:28px 0 0}.day{font-size:16px;margin:22px 0 4px;padding-bottom:4px;
+    border-bottom:2px solid #1c2024}.hide{display:none!important}"""
 
     # judged jobs older than the report window are still shown if on the shortlist
     verdicts = {r["url"]: r for r in con.execute(
@@ -877,32 +976,76 @@ def write_report(con):
         days.setdefault(day, {}).setdefault(key, []).append((r, j))
 
     rank = lambda rj: (SECTIONS.index(section(rj[0])) if rj[0] else 1.5, -(rj[0]["score"] if rj[0] else 0))
-    total = sum(len(v) for b in days.values() for v in b.values())
+    place = {url: where(r, j) for url, (r, j) in items.items()}
+    item_day = {}
+    for d, batches in days.items():
+        for rjs in batches.values():
+            for r, j in rjs:
+                item_day[(r or j)["url"]] = d
+    # one order for "all dates together": best verdict first, then fit, then newest
+    order = sorted(items, key=lambda u: (rank(items[u]), -int(item_day.get(u, "0").replace("-", "") or 0)))
+    pos = {u: i for i, u in enumerate(order)}
+
+    def attrs(r, j):
+        url = (r or j)["url"]
+        skip = int(bool(r) and section(r) == "skip")
+        return (f" data-country='{e(place[url])}' data-day='{e(item_day.get(url, ''))}' "
+                f"data-rank='{pos[url]}' data-skip='{skip}'")
+
+    total = len(items)
+    countries = Counter(place.values())
     out = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Jobs</title><style>{css}</style></head><body><div class='w'>",
-           f"<h1>Jobs ({total})</h1><div class='s'>Grouped by the date each job was added to this page and the run (batch) that "
-           f"added it, newest first. NEW = added in the last {NEW_HOURS} hours. "
-           "AI can be wrong - open the posting before you decide.<br>"
+           f"<h1>Jobs ({total})</h1><div class='s'>India first, other countries in their own section. "
+           f"Filter by country and by date - one day, all dates by day, or all dates together in one list (best first). "
+           f"NEW = added in the last {NEW_HOURS} hours. AI can be wrong - open the posting before you decide.<br>"
            "<b>Good / Bad = is the JOB a good fit for you</b> (the job description), not whether the AI's verdict was right. "
            "The agent compares your marks with its own verdicts.</div><div class='c' id='hint'></div>"]
     ordered = sorted(days, reverse=True)
-    out.append("<div class='nav'>" + "".join(
-        f"<a href='#d{d}'>{day_label(d, short=True)} ({sum(len(v) for v in days[d].values())})</a>" for d in ordered) + "</div>")
+    names = ["India"] + sorted(c for c in countries if c != "India")
+    out.append("<div class='flt'><div><b>Country</b> "
+               + f"<button class='on' data-c='all'>All ({total})</button>"
+               + "".join(f"<button data-c='{e(c)}'>{e(c)} ({countries[c]})</button>" for c in names if countries[c])
+               + f"<button data-c='abroad'>All outside India ({total - countries['India']})</button></div>"
+               + "<div><b>Date</b> <select id='fd'>"
+               + f"<option value='all'>All dates - by day ({total})</option>"
+               + f"<option value='flat'>All dates together - one list, best first ({total})</option>"
+               + "".join(f"<option value='{d}'>{e(day_label(d))} ({sum(len(v) for v in days[d].values())})</option>"
+                         for d in ordered)
+               + "</select> <span id='shown' class='m'></span></div></div>")
     if not items:
         out.append("<p>No openings match your brief right now.</p>")
-    for d in ordered:
-        out.append(f"<h2 class='day' id='d{d}'>{day_label(d)}</h2>")
-        for key in sorted(days[d], reverse=True):
-            jobs_here = sorted(days[d][key], key=rank)
-            shown = [rj for rj in jobs_here if not (rj[0] and section(rj[0]) == "skip")]
-            skipped = [rj for rj in jobs_here if rj not in shown]
-            picks = sum(1 for rj in shown if rj[0] and rj[0]["verdict"] in ("apply", "maybe"))
-            out.append(f"<div class='batch'>{e(batch_label(key, runs))} <span>&middot; {len(jobs_here)} job(s), "
-                       f"{picks} apply / maybe</span></div>")
-            out += [card(r, j) for r, j in shown]
-            if skipped:
-                out.append(f"<details><summary>Skipped by the agent ({len(skipped)})</summary>"
-                           + "".join(card(r, j) for r, j in skipped) + "</details>")
-    out.append(f"</div><script>{PAGE_JS}</script></body></html>")
+    for region, title in (("india", "India"), ("abroad", "Other countries")):
+        in_region = lambda rj: (place[(rj[0] or rj[1])["url"]] == "India") == (region == "india")
+        n = sum(1 for d in days for v in days[d].values() for rj in v if in_region(rj))
+        out.append(f"<section class='rg' data-region='{region}'><h2 class='region'>{title} ({n})</h2>"
+                   f"<div class='grouped'>")
+        if not n:
+            out.append("<p class='m none'>Nothing here yet.</p>")
+        for d in ordered:
+            day_jobs = {k: [rj for rj in v if in_region(rj)] for k, v in days[d].items()}
+            if not any(day_jobs.values()):
+                continue
+            out.append(f"<div class='dy' data-day='{d}'><h3 class='day'>{day_label(d)}</h3>")
+            for key in sorted(day_jobs, reverse=True):
+                jobs_here = sorted(day_jobs[key], key=rank)
+                if not jobs_here:
+                    continue
+                shown = [rj for rj in jobs_here if not (rj[0] and section(rj[0]) == "skip")]
+                skipped = [rj for rj in jobs_here if rj not in shown]
+                picks = sum(1 for rj in shown if rj[0] and rj[0]["verdict"] in ("apply", "maybe"))
+                out.append(f"<div class='bt'><div class='batch'>{e(batch_label(key, runs))} <span>&middot; "
+                           f"{len(jobs_here)} job(s), {picks} apply / maybe</span></div><div class='cards'>"
+                           + "".join(card(r, j, attrs(r, j)) for r, j in shown) + "</div>")
+                if skipped:
+                    out.append(f"<details class='sk'><summary>Skipped by the agent (<span>{len(skipped)}</span>)</summary>"
+                               "<div class='cards'>" + "".join(card(r, j, attrs(r, j)) for r, j in skipped)
+                               + "</div></details>")
+                out.append("</div>")
+            out.append("</div>")
+        out.append("</div><div class='flat' hidden><div class='cards'></div>"
+                   "<details class='sk'><summary>Skipped by the agent (<span>0</span>)</summary>"
+                   "<div class='cards'></div></details></div></section>")
+    out.append(f"</div><script>{PAGE_JS}{FILTER_JS}</script></body></html>")
     REPORT.write_text("".join(out), encoding="utf-8")
     fields = ["id", "verdict", "score", "pay", "pay_note", "company", "title", "location", "min_years", "years_note",
               "recruiter", "ai_related", "reason", "concern", "steps", "posted_at", "url"]
@@ -955,6 +1098,12 @@ def run(con, limit, model):
     print(f"{len(queue)} candidate(s); researching up to {min(room, len(queue))} now with {MODEL}.\n")
     done, errors, note = Counter(), 0, ""
     for job in queue[:room]:
+        # don't start a job the allowance can't finish: a job cut off halfway saves
+        # no verdict and its tokens are lost (23 Dec: 13,457 tokens, 0 verdicts)
+        left = TOKENS_PER_DAY - used_tokens(con)
+        if left < JOB_RESERVE:
+            note = f", stopped: {left} tokens left today, a job can need {JOB_RESERVE}"
+            break
         print(f"  {job['company'][:24]} | {job['title'][:60]}")
         try:
             v, steps, tokens = research(job, model, jobs, con)

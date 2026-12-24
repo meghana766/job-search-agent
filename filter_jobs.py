@@ -200,7 +200,7 @@ STRAT_ROLE = re.compile(r"""
   | \bcoo\b | office\s+of\s+(?:the\s+)?coo
   | founder['’]?s?\s+office
   | product\s+(?:enablement|delivery\s+analyst|governance|strategy)
-  | (?:business|operations?|operational|digital|process|risk|finance|technology)\s+transformation
+  | (?:business|operations?|operational|digital|process|risk|finance|technology|lending|credit|mortgage)\s+transformation
   | transformation\s+programmes?
   | (?:business\s+)?process\s+(?:improvement|excellence)
   | operational\s+excellence
@@ -213,7 +213,9 @@ STRAT_ROLE = re.compile(r"""
 """, re.I | re.X)
 STRAT_NOT = re.compile(r'\b(hr|human\s+resources|facilit\w*|warehouse|supply\s+chain|logistics|customer\s+support'
                        r'|call\s+cent\w+|kyc|aml|payroll|sales|recruit\w*|marketing|admin\w*'
-                       r'|credit|underwrit\w*|lending|loans?|collections?|fraud|actuar\w*|treasury)\b', re.I)
+                       # credit / lending / loans are allowed: the candidate's fintech (mortgage) work
+                       # ... but credit-risk strategy (portfolio risk analytics) is not
+                       r'|credit\s+(?:risk|strategy)|risk\s+strategy|collections?|fraud|actuar\w*|treasury)\b', re.I)
 
 def is_strat_target(title):
     t = title or ""
@@ -294,6 +296,39 @@ BIZ_SYS_NOT = re.compile(r'\b(sales|finance|financial|account(?:s|ing)?|payroll|
 def is_biz_systems(title):
     t = title or ""
     return bool(BIZ_SYS.search(t) and not BIZ_SYS_NOT.search(t))
+
+# Consultant roles she wants (24 Dec 2026): technical / solution / implementation,
+# AI / GenAI, and platform consultants (SAP, Salesforce, ServiceNow, Workday,
+# Oracle, D365, Power Platform ...). "Consultant" must be the role word; a company
+# name such as "Tieto Tech Consulting" does not count. A plain "Consultant" with no
+# qualifier is not taken by title (its description can still rescue it).
+CONSULT_ROLE = re.compile(r'\bconsultants?\b', re.I)
+CONSULT_TECH = re.compile(r'\b(?:technical|techno[\s-]*functional|functional|technology|tech|solutions?|implementation'
+                          r'|integration|digital|automation|process|platform|cloud|data|analytics|erp|crm|hcm|scm'
+                          r'|presales|pre[\s-]sales)\b', re.I)
+CONSULT_AI   = re.compile(r'\b(?:ai|gen\s*ai|genai|generative\s+ai|llms?|agentic|machine\s+learning|ml\s*ops|mlops|ml'
+                          r'|copilot|intelligent\s+automation|rpa)\b', re.I)
+CONSULT_PLATFORM = re.compile(r'\b(?:sap|s/4\s*hana|s4\s*hana|salesforce|sfdc|servicenow|workday|oracle|netsuite|d365'
+                              r'|dynamics(?:\s+365)?|power\s*(?:platform|apps|automate|bi)|hubspot|zendesk|snowflake'
+                              r'|databricks|celonis|pega|appian|uipath|blue\s*prism|automation\s+anywhere|coupa|ariba'
+                              r'|successfactors|veeva|guidewire|murex|temenos|finacle|calypso)\b', re.I)
+CONSULT_NOT  = re.compile(r'\b(sales|marketing|tax|audit\w*|accounting|accountant|recruit\w*|staffing|talent|legal'
+                          r'|cyber|security|network\w*|infrastructure|support|help\s*desk|service\s+desk|clinical|medical|nurs\w*|insurance\s+sales'
+                          r'|real\s+estate|travel|beauty|fitness|wellness|interior|fashion|retail\s+store'
+                          r'|engineers?|developers?|sde|programmers?)\b', re.I)
+
+def consultant_kind(title):
+    """'ai' / 'platform' / 'technical' for a wanted consultant title, else ''."""
+    t = title or ""
+    if not CONSULT_ROLE.search(t) or CONSULT_NOT.search(t):
+        return ""
+    if CONSULT_AI.search(t):
+        return "ai"
+    if CONSULT_PLATFORM.search(t):
+        return "platform"
+    if CONSULT_TECH.search(t):
+        return "technical"
+    return ""
 
 # Keyword families (all equal priority): AgentOps / AI operations / enablement / implementation /
 # integration, intelligent + workflow + business-process automation, business systems / technology,
@@ -432,6 +467,20 @@ def classify_job(title, text):
         return group, reason + "; JD has no AI / automation / tech", 2
     return group, reason, focus
 
+def worth_reading(title):
+    """True when a job's description can matter for this title, so a collector
+    should fetch it: the title passes, or it is a generic role title (Specialist,
+    Analyst, Manager ...) that classify_job may still rescue from its JD.
+    Checked on 1,620 stored Workday jobs: 533 pass; the only JD rescue left out
+    ("Adv. Eng. II, Invest Tech") was judged skip."""
+    t = title or ""
+    group, reason = classify_title(t)
+    if group != "reject":
+        return True
+    if HARD_SENIOR.search(t) or reason == "engineering role" or JD_TITLE_NOT.search(t):
+        return False
+    return bool(GENERIC_ROLE.search(t))
+
 def focus_rank(title):
     """Order inside a group - your focus first:
     0 = AI operations / solutions / business execution / automation / business systems,
@@ -462,6 +511,10 @@ def classify_title(title):
         return "core", "customer success"
     if is_biz_systems(t):
         return "core", "business systems / technology consulting"
+    kind = consultant_kind(t)
+    if kind:
+        return "core", {"ai": "AI / GenAI consultant", "platform": "platform consultant (SAP, Salesforce ...)",
+                        "technical": "technical / solution consultant"}[kind]
     # Software engineering is out, whatever else the title says.
     if is_swe(t):
         return "reject", "engineering role"

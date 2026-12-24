@@ -50,3 +50,4 @@ experience_decisions.jsonl
 experience_audit.csv
 experience_audit.md
 .pytest_cache/
+workday_retry.json

@@ -184,11 +184,24 @@ def run_capped(name, code, max_min):
     return True
 
 # ---------------------------------------------------------------- main
+ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+
+def stay_awake(on):
+    """Ask Windows not to go to sleep on idle while a run is going (the 22 Dec run froze
+    when the PC slept mid-agent and its tokens were lost). Closing the lid or choosing
+    Sleep still sleeps the PC."""
+    try:
+        ctypes.windll.kernel32.SetThreadExecutionState(
+            ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+    except Exception:
+        pass
+
 def main():
     log("===== daily run start =====")
     if not acquire_lock():
         log("===== daily run end (skipped) =====\n")
         return
+    stay_awake(True)
     try:
         if not wait_for_internet():
             log(f"[skip]  still no internet after {WAIT_NET_MIN} min - run skipped, "
@@ -206,6 +219,7 @@ def main():
         # unreachable database can't hold up or break the run.
         run_capped("sync", "import sync; sync.main()", SYNC_MAX_MIN)
     finally:
+        stay_awake(False)
         release_lock()
         log("===== daily run end =====\n")
 

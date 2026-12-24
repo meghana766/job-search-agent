@@ -177,7 +177,7 @@ Kraftonindia,greenhouse,kraftonindia
 Roku,greenhouse,roku
 Digitalocean98,greenhouse,digitalocean98
 Twinhealth,greenhouse,twinhealth
-Sentinellabs,greenhouse,sentinellabs
+SentinelOne,greenhouse,sentinellabs
 Skillzinc,greenhouse,skillzinc
 Codeandtheory,greenhouse,codeandtheory
 Enterpret,greenhouse,enterpret
@@ -390,7 +390,7 @@ Equinox,smartrecruiters,Equinox
 Redcare Pharmacy,smartrecruiters,Redcare-Pharmacy
 Indegenelimited,smartrecruiters,INDEGENELIMITED
 Sia,smartrecruiters,Sia
-Ifs1,smartrecruiters,IFS1
+IFS,smartrecruiters,IFS1
 Sapitbusinesssysteme,smartrecruiters,SAPITBusinessSysteme
 Ermcoeci,icims,careers-ermcoeci
 Cotiviti,icims,globalcareers-cotiviti
@@ -493,7 +493,7 @@ Uscareers Waters,icims,uscareers-waters
 Innovaccer Analytics,workable,innovaccer-analytics
 Origin 10X,workable,origin-10x
 Arcticwolf,workday,arcticwolf.wd1/External
-Intellecthq,workable,intellecthq
+Intellect Design Arena,workable,intellecthq
 Nowverticalgroup,workable,nowverticalgroup
 Interpath Advisory,workable,interpath-advisory
 Aep,workday,aep.wd1/AEPCareerSite
@@ -922,7 +922,7 @@ Hpe,workday,hpe.wd5/acjobsite
 Vanguard,workday,vanguard.wd5/vanguard_external
 Aristocrat,workday,aristocrat.wd3/aristocratexternalcareerssite
 O9Solutions,workday,o9solutions.wd5/o9SolutionsExternal
-Jda,workday,jda.wd5/JDA_Careers
+Blue Yonder,workday,jda.wd5/JDA_Careers
 Cynet Corp,workable,cynet-corp
 Unum,workday,unum.wd1/External
 Gartner,workday,gartner.wd5/EXT
@@ -1391,7 +1391,7 @@ Disco,greenhouse,disco
 Greenlandinvestmentmanagement,greenhouse,greenlandinvestmentmanagement
 Kittyspout,workable,kittyspout
 Ansira,workday,ansira.wd1/Ansira_Careers
-Manh,workday,manh.wd5/External
+Manhattan Associates,workday,manh.wd5/External
 Mimecast,workday,mimecast.wd5/Mimecast-Careers
 Accor,smartrecruiters,Accor
 Kulficollective,greenhouse,kulficollective
@@ -1530,7 +1530,6 @@ Lumimeds,greenhouse,lumimeds
 Pointwild,greenhouse,pointwild
 Quantiq,greenhouse,quantiq
 Idirect,icims,careers-idirect
-Ideas Sas,icims,ideas-sas
 Ideasglobal Sas,icims,ideasglobal-sas
 Vestd,workable,vestd
 Accurant,workable,accurant
@@ -1618,3 +1617,14 @@ Dominodatalab,greenhouse,dominodatalab
 Goodstack,ashby,goodstack
 Dragos,greenhouse,dragos
 Grvt,ashby,grvt
+Red Hat,workday,redhat.wd5/Jobs
+Guidewire,workday,guidewire.wd5/external
+F5,workday,ffive.wd5/f5jobs
+Duck Creek Technologies,workday,duckcreek.wd1/duckcreekcareers
+Bank of America,workday,ghr.wd1/lateral-ba_continuum
+Qualys,workday,qualys.wd5/Careers
+SS&C Technologies,workday,ssctech.wd1/SSCTechnologies
+Sprinklr,workday,sprinklr.wd1/careers
+Temenos,workday,temenos.wd103/Temenoscareers
+Qlik,eightfold,qlik.eightfold.ai/qlik.com
+Sirion,greenhouse,sirionlabspteltd
